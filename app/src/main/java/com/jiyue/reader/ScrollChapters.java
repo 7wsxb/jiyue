@@ -1,0 +1,271 @@
+package com.jiyue.reader;
+
+import android.content.Context;
+import android.graphics.Typeface;
+import android.graphics.text.LineBreaker;
+import android.text.Layout;
+import android.util.TypedValue;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.io.IOException;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** A native scroller with a bounded chapter window. Positions use the original section text. */
+final class ScrollChapters extends ScrollView {
+    interface Observer {
+        void at(int chapter, CharSequence text, int offset, boolean atEnd);
+    }
+
+    private final Book book;
+    private final Observer observer;
+    private final LinearLayout stack;
+    private final ExecutorService loader = Executors.newSingleThreadExecutor();
+    private final Set<Integer> pending = new HashSet<>();
+    private final Set<Integer> unavailable = new HashSet<>();
+    private int generation, current = -1, anchor, restore = -1, bias;
+    private int reportedChapter = -1, reportedOffset;
+    private boolean reportedEnd;
+    private int ink;
+    private float size = 20, spacing = 1.35f;
+    private int margin;
+    private Typeface font = Typeface.DEFAULT;
+    private boolean closed, stoppedMotion;
+    private final Runnable fill = this::fillNeighbors;
+
+    ScrollChapters(Context context, Book book, Observer observer) {
+        super(context);
+        this.book = book;
+        this.observer = observer;
+        setFillViewport(true);
+        setVerticalScrollBarEnabled(false);
+        setDescendantFocusability(FOCUS_BEFORE_DESCENDANTS);
+        stack = Ui.column(context);
+        addView(stack);
+    }
+
+    void style(int foreground, Typeface face, float sp, int marginPx, float lineSpacing) {
+        boolean reflow = face != font || size != sp || margin != marginPx || spacing != lineSpacing;
+        if (reflow) remember();
+        ink = foreground;
+        font = face;
+        size = sp;
+        margin = marginPx;
+        spacing = lineSpacing;
+        for (int i = 0; i < stack.getChildCount(); i++) {
+            TextView v = (TextView) stack.getChildAt(i);
+            if (reflow) apply(v);
+            else v.setTextColor(ink);
+        }
+    }
+
+    void show(int chapter, CharSequence text, int offset) {
+        clear();
+        current = chapter;
+        anchor = Math.max(0, Math.min(offset, text.length()));
+        restore = chapter;
+        bias = 0;
+        add(chapter, text);
+        requestLayout();
+        post(fill);
+    }
+
+    void clear() {
+        generation++;
+        removeCallbacks(fill);
+        pending.clear();
+        unavailable.clear();
+        current = restore = -1;
+        reportedChapter = -1;
+        fling(0);
+        stack.removeAllViews();
+        scrollTo(0, 0);
+    }
+
+    void close() {
+        closed = true;
+        clear();
+        loader.shutdownNow();
+    }
+
+    private void fillNeighbors() {
+        if (current < 0 || closed) return;
+        int top = getScrollY(), height = getHeight();
+        for (int i = stack.getChildCount() - 1; i >= 0; i--) {
+            View v = stack.getChildAt(i);
+            if (Math.abs((Integer) v.getTag() - current) > 1 && v.getHeight() > 0
+                    && (v.getBottom() < top - height || v.getTop() > top + 2 * height)) {
+                if ((Integer) v.getTag() < current) remember();
+                stack.removeViewAt(i);
+            }
+        }
+        request(current + 1);
+        request(current - 1);
+        // A file can have many tiny chapters. Populate enough neighbors to actually scroll.
+        View first = stack.getChildAt(0);
+        View last = stack.getChildAt(stack.getChildCount() - 1);
+        if (last != null && last.getHeight() > 0 && last.getBottom() < top + 2 * height)
+            request((Integer) last.getTag() + 1);
+        if (first != null && first.getHeight() > 0 && top - first.getTop() < height)
+            request((Integer) first.getTag() - 1);
+    }
+
+    private void request(int chapter) {
+        if (chapter < 0 || chapter >= book.chapterCount() || node(chapter) != null
+                || unavailable.contains(chapter) || !pending.add(chapter)) return;
+        int token = generation;
+        loader.execute(() -> {
+            try {
+                String text = book.readChapter(chapter);
+                post(() -> {
+                    if (closed || token != generation) return;
+                    pending.remove(chapter);
+                    if (node(chapter) != null || (node(chapter - 1) == null && node(chapter + 1) == null)) return;
+                    if (chapter < current) remember();
+                    add(chapter, ReadingView.styledText(book, chapter, text));
+                });
+            } catch (IOException e) {
+                post(() -> {
+                    if (token != generation || closed) return;
+                    pending.remove(chapter);
+                    unavailable.add(chapter);
+                    if (restore >= 0) requestLayout();
+                });
+            }
+        });
+    }
+
+    private void add(int chapter, CharSequence text) {
+        TextView body = new TextView(getContext());
+        body.setIncludeFontPadding(false);
+        body.setBreakStrategy(LineBreaker.BREAK_STRATEGY_SIMPLE);
+        body.setTag(chapter);
+        body.setText(text);
+        apply(body);
+        int index = 0;
+        while (index < stack.getChildCount() && (Integer) stack.getChildAt(index).getTag() < chapter) index++;
+        stack.addView(body, index, new LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP));
+    }
+
+    private void apply(TextView body) {
+        body.setTypeface(font);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, size);
+        body.setTextColor(ink);
+        body.setLineSpacing(0, spacing);
+        int v = Ui.dp(getContext(), 7);
+        body.setPadding(margin, v, margin, v);
+    }
+
+    private TextView node(int chapter) { return stack.findViewWithTag(chapter); }
+
+    private void remember() {
+        if (restore >= 0 || current < 0) return;
+        TextView body = node(current);
+        if (body == null || body.getLayout() == null) return;
+        restore = current;
+        bias = getScrollY() - vertical(body, anchor);
+    }
+
+    private int vertical(TextView body, int offset) {
+        Layout lines = body.getLayout();
+        int line = lines.getLineForOffset(Math.min(offset, Math.max(0, body.length() - 1)));
+        if (offset == 0) return body.getTop();
+        return body.getTop() + body.getPaddingTop() + lines.getLineTop(line);
+    }
+
+    @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        if (current >= 0 && restore < 0) { restore = current; bias = 0; }
+        super.onSizeChanged(w, h, oldW, oldH);
+    }
+
+    @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        if (current >= 0) {
+            removeCallbacks(fill);
+            post(fill);
+        }
+        if (restore < 0) {
+            TextView currentView = node(current);
+            if (current >= 0 && currentView != null) notifyPosition(currentView);
+            return;
+        }
+        TextView body = node(restore);
+        if (body == null || body.getLayout() == null) return;
+        int wanted = Math.max(0, vertical(body, anchor) + bias);
+        scrollTo(0, wanted);
+        View first = stack.getChildAt(0), last = stack.getChildAt(stack.getChildCount() - 1);
+        int firstChapter = (Integer) first.getTag(), lastChapter = (Integer) last.getTag();
+        // The temporarily loaded chapter window can be too short to place the requested line
+        // at the top. Keep the original offset until an adjacent chapter supplies the space.
+        if (getScrollY() < wanted && lastChapter < book.chapterCount() - 1
+                && !unavailable.contains(lastChapter + 1)) {
+            request(lastChapter + 1);
+            return;
+        }
+        if (lastChapter == book.chapterCount() - 1 && last.getBottom() - first.getTop() < getHeight()
+                && firstChapter > 0 && !unavailable.contains(firstChapter - 1)) {
+            request(firstChapter - 1);
+            return;
+        }
+        restore = -1;
+        if (getScrollY() == wanted) notifyPosition(body);
+        else recordViewport();
+    }
+
+    @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) {
+        super.onScrollChanged(x, y, oldX, oldY);
+        if (current < 0 || restore >= 0 || closed || getVisibility() != VISIBLE) return;
+        recordViewport();
+    }
+
+    private void recordViewport() {
+        int y = getScrollY();
+        for (int i = 0; i < stack.getChildCount(); i++) {
+            TextView v = (TextView) stack.getChildAt(i);
+            if (y >= v.getBottom() || v.getLayout() == null) continue;
+            int chapter = (Integer) v.getTag();
+            Layout lines = v.getLayout();
+            int line = lines.getLineForVertical(Math.max(0, y - v.getTop() - v.getPaddingTop()));
+            anchor = lines.getLineStart(line);
+            current = chapter;
+            removeCallbacks(fill);
+            post(fill);
+            notifyPosition(v);
+            break;
+        }
+    }
+
+    private void notifyPosition(TextView view) {
+        boolean atEnd = atBookEdge(1);
+        if (current == reportedChapter && anchor == reportedOffset && atEnd == reportedEnd) return;
+        reportedChapter = current;
+        reportedOffset = anchor;
+        reportedEnd = atEnd;
+        observer.at(current, view.getText(), anchor, atEnd);
+    }
+
+    boolean caughtFling() { return stoppedMotion; }
+
+    boolean atBookEdge(int step) {
+        if (stack.getChildCount() == 0 || canScrollVertically(step)) return false;
+        View end = stack.getChildAt(step < 0 ? 0 : stack.getChildCount() - 1);
+        return ((Integer) end.getTag()) == (step < 0 ? 0 : book.chapterCount() - 1);
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) stoppedMotion = false;
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+        boolean intercepted = super.onInterceptTouchEvent(event);
+        if (intercepted && event.getActionMasked() == MotionEvent.ACTION_DOWN) stoppedMotion = true;
+        return intercepted;
+    }
+}

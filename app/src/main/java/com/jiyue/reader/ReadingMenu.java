@@ -1,0 +1,274 @@
+package com.jiyue.reader;
+
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.text.TextUtils;
+import android.view.GestureDetector;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.TextView;
+
+import java.text.NumberFormat;
+
+/** Full-size touch layer; the book's viewport and scroll position stay independent of its controls. */
+final class ReadingMenu extends FrameLayout {
+    interface Callbacks {
+        void onShelf();
+        void onDismiss();
+        void onContents();
+        void onNight();
+        void onSettings();
+        void onStep(int direction);
+        void onSeek(float bookFraction);
+    }
+
+    private final Book book;
+    private final Callbacks actions;
+    private final FrameLayout topBar;
+    private final ImageButton back;
+    private final LinearLayout bottomBar;
+    private final LinearLayout navigation;
+    private final LinearLayout tools;
+    private View settingsPanel;
+    private boolean secondaryPage;
+    private final LinearLayout previous;
+    private final LinearLayout next;
+    private final SeekBar progress;
+    private final TextView chapterTitle;
+    private final TextView percentage;
+    private final LinearLayout preview;
+    private final LinearLayout directory;
+    private final LinearLayout nightMode;
+    private final LinearLayout settings;
+    private final NumberFormat percentFormat = NumberFormat.getPercentInstance();
+    private boolean tracking;
+    private boolean cancelSeek;
+    private float savedFraction;
+
+    ReadingMenu(Context context, Book book, Callbacks actions) {
+        super(context);
+        this.book = book;
+        this.actions = actions;
+        setClickable(true);
+        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+
+        View backdrop = new View(context);
+        backdrop.setContentDescription("收起阅读菜单");
+        backdrop.setOnClickListener(v -> actions.onDismiss());
+        GestureDetector dismissTap = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(MotionEvent e) { return true; }
+            @Override public boolean onSingleTapUp(MotionEvent e) { return backdrop.performClick(); }
+        });
+        dismissTap.setOnDoubleTapListener(null);
+        backdrop.setOnTouchListener((v, event) -> {
+            dismissTap.onTouchEvent(event);
+            return true;
+        });
+        addView(backdrop, new LayoutParams(Ui.MATCH, Ui.MATCH));
+
+        topBar = new FrameLayout(context);
+        topBar.setClickable(true);
+        topBar.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        back = backButton(context, "返回书架", actions::onShelf);
+        topBar.addView(back, new LayoutParams(dp(44), dp(44), Gravity.START | Gravity.CENTER_VERTICAL));
+        addView(topBar, new LayoutParams(Ui.MATCH, dp(44), Gravity.TOP));
+
+        bottomBar = Ui.column(context);
+        bottomBar.setClickable(true);
+        bottomBar.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        navigation = Ui.row(context);
+        navigation.setPadding(dp(8), 0, dp(8), 0);
+        previous = stepButton("上一章", false);
+        next = stepButton("下一章", true);
+        navigation.addView(previous, dp(72), dp(40));
+        progress = new SeekBar(context) {
+            @Override public boolean onTouchEvent(MotionEvent event) {
+                cancelSeek = event.getActionMasked() == MotionEvent.ACTION_CANCEL;
+                return super.onTouchEvent(event);
+            }
+        };
+        progress.setContentDescription("全书阅读进度");
+        progress.setMax(1000);
+        progress.setSplitTrack(false);
+        progress.setPadding(dp(6), 0, dp(6), 0);
+        navigation.addView(progress, new LinearLayout.LayoutParams(0, dp(48), 1));
+        navigation.addView(next, dp(72), dp(40));
+        bottomBar.addView(navigation, Ui.MATCH, dp(52));
+
+        tools = Ui.row(context);
+        tools.setPadding(dp(8), 0, dp(8), 0);
+        directory = actionButton("目录", R.drawable.reader_directory, actions::onContents);
+        nightMode = actionButton("夜间", R.drawable.reader_night, actions::onNight);
+        settings = actionButton("设置", R.drawable.reader_settings, actions::onSettings);
+        addTool(directory, Gravity.START);
+        addTool(nightMode, Gravity.CENTER_HORIZONTAL);
+        addTool(settings, Gravity.END);
+        bottomBar.addView(tools, Ui.MATCH, dp(54));
+        LayoutParams bottomPlacement = new LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM);
+        bottomPlacement.topMargin = dp(44);
+        addView(bottomBar, bottomPlacement);
+
+        preview = Ui.column(context);
+        preview.setGravity(Gravity.CENTER);
+        preview.setElevation(dp(3));
+        Ui.pad(preview, 16, 0);
+        chapterTitle = Ui.text(context, "", 14, Color.WHITE);
+        chapterTitle.setSingleLine();
+        chapterTitle.setEllipsize(TextUtils.TruncateAt.END);
+        chapterTitle.setGravity(Gravity.CENTER);
+        percentage = Ui.text(context, "", 12, 0xB3FFFFFF);
+        percentage.setGravity(Gravity.CENTER);
+        preview.addView(chapterTitle, Ui.MATCH, Ui.WRAP);
+        preview.addView(percentage, Ui.MATCH, Ui.WRAP);
+        LayoutParams previewPlacement = new LayoutParams(Ui.MATCH, dp(52), Gravity.BOTTOM);
+        previewPlacement.setMargins(dp(16), 0, dp(16), dp(52 + 54 + 16));
+        preview.setVisibility(GONE);
+        addView(preview, previewPlacement);
+        percentFormat.setMaximumFractionDigits(1);
+
+        progress.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onStartTrackingTouch(SeekBar bar) {
+                tracking = true;
+                showPreview(bar.getProgress());
+            }
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                if (!fromUser) return;
+                if (tracking) showPreview(value);
+                else actions.onSeek(value / (float) bar.getMax()); // Keyboard or accessibility change.
+            }
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                tracking = false;
+                preview.setVisibility(GONE);
+                if (cancelSeek) bar.setProgress(Math.round(savedFraction * bar.getMax()));
+                else actions.onSeek(bar.getProgress() / (float) bar.getMax());
+            }
+        });
+        setVisibility(GONE);
+    }
+
+    void setSettingsPanel(View panel, boolean secondary) {
+        if (settingsPanel == panel && secondaryPage == secondary) return;
+        if (settingsPanel != panel) {
+            if (settingsPanel != null) bottomBar.removeView(settingsPanel);
+            settingsPanel = panel;
+            if (panel != null) {
+                // The pane is a ScrollView. Its weight lets the navigation actions keep their height
+                // even when the available height shrinks in landscape or with a large system font.
+                bottomBar.addView(panel, 1, new LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP, 1));
+            }
+        }
+        secondaryPage = secondary;
+        navigation.setVisibility(panel == null ? VISIBLE : GONE);
+        tools.setVisibility(panel != null && secondary ? GONE : VISIBLE);
+        preview.setVisibility(GONE);
+    }
+
+    void setPosition(int chapter, float bookFraction) {
+        savedFraction = Math.max(0, Math.min(1, bookFraction));
+        if (!tracking) progress.setProgress(Math.round(savedFraction * progress.getMax()));
+        setEnabled(previous, chapter > 0);
+        setEnabled(next, chapter + 1 < book.chapterCount());
+    }
+
+    private void showPreview(int progressValue) {
+        float fraction = progressValue / (float) progress.getMax();
+        chapterTitle.setText(book.chapterTitle(book.chapterAtProgress(fraction)));
+        percentage.setText(percentFormat.format(fraction));
+        preview.setVisibility(VISIBLE);
+    }
+
+    private static void setEnabled(View view, boolean enabled) {
+        view.setEnabled(enabled);
+        view.setAlpha(enabled ? 1f : 0.38f);
+    }
+
+    void applyColors(ReadingSettings appearance) {
+        appearance.applyPaper(topBar);
+        appearance.applyPaper(bottomBar);
+        boolean night = appearance.dark();
+        int ink = appearance.panelText();
+        int secondary = appearance.panelInk(205);
+        preview.setBackground(Ui.surface(getContext(), appearance.background(), 16));
+        chapterTitle.setTextColor(ink);
+        percentage.setTextColor(secondary);
+        back.setColorFilter(ink);
+        ((TextView) nightMode.getChildAt(1)).setText(night ? "日间" : "夜间");
+        ((ImageView) nightMode.getChildAt(0)).setImageResource(night ? R.drawable.reader_day : R.drawable.reader_night);
+        nightMode.setContentDescription(night ? "日间模式" : "夜间模式");
+        for (LinearLayout item : new LinearLayout[]{previous, next, directory, nightMode, settings}) {
+            for (int i = 0; i < item.getChildCount(); i++) {
+                View child = item.getChildAt(i);
+                if (child instanceof TextView) ((TextView) child).setTextColor(secondary);
+                if (child instanceof ImageView) ((ImageView) child).setColorFilter(ink);
+            }
+        }
+        progress.setProgressTintList(ColorStateList.valueOf(secondary));
+        progress.setProgressBackgroundTintList(ColorStateList.valueOf(appearance.panelInk(72)));
+        progress.setThumbTintList(ColorStateList.valueOf(ink));
+    }
+
+    private LinearLayout stepButton(String label, boolean forward) {
+        LinearLayout item = Ui.row(getContext());
+        item.setGravity(Gravity.CENTER);
+        ImageView arrow = icon(R.drawable.reader_back);
+        if (forward) arrow.setRotation(180);
+        TextView text = Ui.text(getContext(), label, 12, Ui.MUTED);
+        if (forward) item.addView(text);
+        item.addView(arrow, dp(16), dp(16));
+        if (!forward) item.addView(text);
+        wireButton(item, label, () -> actions.onStep(forward ? 1 : -1));
+        return item;
+    }
+
+    private LinearLayout actionButton(String label, int glyph, Runnable action) {
+        LinearLayout item = Ui.column(getContext());
+        item.setGravity(Gravity.CENTER);
+        item.addView(icon(glyph), dp(24), dp(24));
+        TextView text = Ui.text(getContext(), label, 10, Ui.MUTED);
+        text.setIncludeFontPadding(false);
+        text.setGravity(Gravity.CENTER);
+        item.addView(text, Ui.WRAP, Ui.WRAP);
+        wireButton(item, label, action);
+        return item;
+    }
+
+    private void addTool(LinearLayout tool, int gravity) {
+        FrameLayout slot = new FrameLayout(getContext());
+        slot.addView(tool, new LayoutParams(dp(80), dp(54), gravity | Gravity.CENTER_VERTICAL));
+        tools.addView(slot, new LinearLayout.LayoutParams(0, dp(54), 1));
+    }
+
+    private ImageView icon(int resId) {
+        ImageView icon = new ImageView(getContext());
+        icon.setImageResource(resId);
+        icon.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return icon;
+    }
+
+    static ImageButton backButton(Context c, String label, Runnable action) {
+        ImageButton button = new ImageButton(c);
+        button.setImageResource(R.drawable.reader_back);
+        Ui.pad(button, 10, 10);
+        wireButton(button, label, action);
+        return button;
+    }
+
+    private static void wireButton(View view, String label, Runnable action) {
+        view.setContentDescription(label);
+        view.setFocusable(true);
+        view.setOnClickListener(v -> action.run());
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x387F7F7F), null,
+                new ColorDrawable(Color.WHITE)));
+    }
+
+    private int dp(int value) { return Ui.dp(getContext(), value); }
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">极阅</string>
+    <string name="app_tagline">极致的阅读体验</string>
+    <string name="chapter_position">第 %1$d / %2$d 节</string>
+</resources>

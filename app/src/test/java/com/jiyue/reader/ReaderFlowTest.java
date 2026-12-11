@@ -1,0 +1,353 @@
+package com.jiyue.reader;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Rect;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.AbsListView;
+import android.widget.EditText;
+import android.widget.GridView;
+import android.widget.ListView;
+import android.widget.PopupWindow;
+import android.widget.SeekBar;
+import android.widget.TextView;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowActivity;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 34, qualifiers = "w412dp-h850dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+public class ReaderFlowTest {
+    private ActivityController<MainActivity> controller;
+    private MainActivity activity;
+    private Library library;
+    private String id;
+
+    @Before public void importBookFromPicker() throws Exception {
+        controller = Robolectric.buildActivity(MainActivity.class).setup();
+        activity = controller.get();
+        library = new Library(activity);
+        click("选择文件");
+        StringBuilder text = new StringBuilder();
+        for (int chapter = 1; chapter <= 3; chapter++) {
+            text.append("第").append(chapter).append("章 山间\n");
+            for (int i = 1; i <= 60 * chapter; i++) {
+                text.append("沿着山间的小路慢慢走，第").append(i).append("棵树上停着一只鸟。\n");
+            }
+        }
+        finishPick("山间.txt", text.toString(), "第1章 山间");
+        id = library.active();
+        assertEquals(64, id.length());
+    }
+
+    @After public void closeActivity() {
+        if (controller != null) controller.pause().stop().destroy();
+    }
+
+    @Test public void edgeTurnsAndCenterMenuPreservePositionAcrossStyleAndRelaunch() throws Exception {
+        tapPage(.85f);
+        await(() -> library.offset(id) > 0);
+        int anchor = library.offset(id);
+        tapPage(.50f);
+        click("设置");
+        click("增大字号");
+        click("字体与间距  ›");
+        click("粗体");
+        activity.onBackPressed();
+        click("夜间模式");
+        assertEquals(21, new ReadingSettings(activity).size);
+        assertTrue(new ReadingSettings(activity).dark());
+        assertEquals(2, new ReadingSettings(activity).font);
+        click("收起阅读菜单");
+        assertNull(label("全书阅读进度"));
+        assertEquals(anchor, library.offset(id));
+        controller.pause().stop().destroy();
+        controller = Robolectric.buildActivity(MainActivity.class).setup();
+        activity = controller.get();
+        await(() -> label("第1章 山间") != null);
+        assertEquals(anchor, new Library(activity).offset(id));
+        assertNull(label("夜间模式"));
+        tapPage(.12f);
+        await(() -> library.offset(id) < anchor);
+    }
+
+    @Test public void bookSliderAndDirectoryReachRequestedChapter() throws Exception {
+        tapPage(.5f);
+        SeekBar slider = (SeekBar) label("全书阅读进度");
+        assertNotNull(slider);
+        Bundle args = new Bundle();
+        args.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, slider.getMax() * .8f);
+        assertTrue(slider.performAccessibilityAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId(), args));
+        await(() -> library.chapter(id) == 2 && library.offset(id) > 0);
+        click("目录");
+        ListView list = (ListView) find(v -> v instanceof ListView);
+        assertNotNull(list);
+        assertEquals(3, list.getCount());
+        list.performItemClick(list.getAdapter().getView(1, null, list), 1, 1);
+        await(() -> library.chapter(id) == 1 && library.offset(id) == 0);
+        assertNull(label("全书阅读进度"));
+        tapPage(.5f);
+        click("上一章");
+        await(() -> library.chapter(id) == 0);
+        assertFalse(label("上一章").isEnabled());
+    }
+
+    @Test public void menuAndSettingsFollowPaperChangesWhileOpen() {
+        tapPage(.5f);
+        click("设置");
+        click("纸色：青玉");
+        int jade = assertMenuMatchesPage();
+        assertEquals(ReadingSettings.Paper.JADE.paper, jade);
+        click("护眼");
+        int warmJade = assertMenuMatchesPage();
+        assertNotEquals(jade, warmJade);
+        click("夜间模式");
+        int night = assertMenuMatchesPage();
+        assertNotEquals(warmJade, night);
+        click("字体与间距  ›");
+        assertEquals(night, assertMenuMatchesPage());
+        activity.onBackPressed();
+        click("日间模式");
+        assertEquals(warmJade, assertMenuMatchesPage());
+        click("返回书架");
+        assertShelfColors(0xFFF6ECCF);
+    }
+
+    @Test public void shelfUsesSameDayOrNightPaletteAcrossReadingPapers() throws Exception {
+        for (ReadingSettings.Paper paper : new ReadingSettings.Paper[]{
+                ReadingSettings.Paper.WHITE, ReadingSettings.Paper.WOOD, ReadingSettings.Paper.NIGHT,
+                ReadingSettings.Paper.BLACK}) {
+            tapPage(.5f);
+            click("设置");
+            click("纸色：" + paper.label);
+            click("返回书架");
+            assertShelfColors(paper.dark() ? 0xFF1A1A1A : 0xFFF6F6F6);
+
+            ListView list = (ListView) find(v -> v instanceof ListView);
+            assertTrue(list.performItemClick(list.getChildAt(0), 0, list.getItemIdAtPosition(0)));
+            await(() -> label("第1章 山间") != null);
+        }
+        tapPage(.5f);
+        click("设置");
+        click("护眼");
+        click("返回书架");
+        assertShelfColors(0xFF1A1916);
+    }
+
+    private void assertShelfColors(int expected) {
+        View shelf = find(v -> v instanceof ShelfView);
+        assertNotNull(shelf);
+        assertEquals(expected, pixel(shelf, 2, shelf.getHeight() - 2));
+        assertEquals(expected, activity.getWindow().getStatusBarColor());
+        assertEquals(expected, activity.getWindow().getNavigationBarColor());
+        click("书架更多");
+        PopupWindow popup = Shadows.shadowOf(activity.getApplication()).getLatestPopupWindow();
+        assertTrue(popup.isShowing());
+        View window = popup.getContentView().getRootView();
+        assertEquals(expected, pixel(window, window.getWidth() / 2, window.getHeight() / 2));
+        popup.dismiss();
+    }
+
+    private int assertMenuMatchesPage() {
+        View reader = find(v -> v instanceof ReadingView);
+        ReadingMenu menu = (ReadingMenu) find(v -> v instanceof ReadingMenu);
+        View panel = find(v -> v instanceof SettingsPanel);
+        assertNotNull(reader);
+        assertNotNull(menu);
+        assertNotNull(panel);
+        int paper = pixel(reader, 2, reader.getHeight() / 2);
+        int right = menu.getWidth() - menu.getPaddingRight() - 3;
+        assertEquals("顶部工具栏", paper, pixel(menu, right, menu.getPaddingTop() + 3));
+        assertEquals("底部工具栏", paper, pixel(menu, right, menu.getHeight() - menu.getPaddingBottom() - 3));
+        Rect settings = new Rect();
+        panel.getDrawingRect(settings);
+        assertFalse("设置面板应已完成布局", settings.isEmpty());
+        menu.offsetDescendantRectToMyCoords(panel, settings);
+        assertEquals("设置面板", paper, pixel(menu, settings.left + 2, settings.top + 2));
+        return paper;
+    }
+
+    private static int pixel(View view, int x, int y) {
+        Bitmap sample = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(sample);
+        canvas.translate(-x, -y);
+        view.draw(canvas);
+        return sample.getPixel(0, 0);
+    }
+
+    @Test public void shelfLayoutAndPinSurviveRelaunch() throws Exception {
+        activity.onBackPressed();
+        click("书架更多");
+        chooseMenuItem("导入本地书");
+        finishPick("江南.txt", "第一章 春雨\n春雨落在青石上。", "第一章 春雨");
+        activity.onBackPressed();
+        assertShelfOrder(ListView.class, "江南", "山间");
+
+        click("《山间》的更多操作");
+        chooseMenuItem("置顶");
+        assertShelfOrder(ListView.class, "山间", "江南");
+        click("书架更多");
+        chooseMenuItem("切换至图墙模式");
+        assertShelfOrder(GridView.class, "山间", "江南");
+        controller.pause().stop().destroy();
+        controller = Robolectric.buildActivity(MainActivity.class).setup();
+        activity = controller.get();
+        assertShelfOrder(GridView.class, "山间", "江南");
+        click("《山间》的更多操作");
+        chooseMenuItem("取消置顶");
+        click("书架更多");
+        chooseMenuItem("切换至列表模式");
+        assertShelfOrder(ListView.class, "江南", "山间");
+    }
+
+    @Test public void shelfSearchClearsAndReopensBookAtSavedPosition() throws Exception {
+        tapPage(.85f);
+        await(() -> library.offset(id) > 0);
+        int offset = library.offset(id);
+        activity.onBackPressed();
+        click("搜索书名或作者");
+        assertTrue(label("在线搜书").isSelected());
+        click("本地书架");
+        EditText input = (EditText) find(v -> v instanceof EditText);
+        assertNotNull(input);
+        input.setText("海底");
+        await(() -> label("没有找到相关书籍") != null);
+        assertNull(label("山间"));
+        click("清空搜索");
+        assertShelfOrder(ListView.class, "山间");
+        input.setText("山");
+        assertShelfOrder(ListView.class, "山间");
+        activity.onBackPressed();
+        assertNull(find(v -> v instanceof EditText));
+        assertNotNull(label("搜索书名或作者"));
+        click("导入本地书");
+        ShadowActivity.IntentForResult pick = Shadows.shadowOf(activity).getNextStartedActivityForResult();
+        assertNotNull(pick);
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, pick.intent.getAction());
+        activity.onActivityResult(pick.requestCode, Activity.RESULT_CANCELED, null);
+        assertShelfOrder(ListView.class, "山间");
+        ListView list = (ListView) find(v -> v instanceof ListView);
+        assertNotNull(list);
+        assertTrue(list.performItemClick(list.getAdapter().getView(0, null, list), 0, list.getItemIdAtPosition(0)));
+        await(() -> label("第1章 山间") != null);
+        assertEquals(id, library.active());
+        assertEquals(offset, library.offset(id));
+    }
+
+    private void assertShelfOrder(Class<? extends AbsListView> type, String... expected) {
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        AbsListView list = (AbsListView) find(type::isInstance);
+        assertNotNull(type.getSimpleName(), list);
+        assertEquals(expected.length, list.getCount());
+        for (int i = 0; i < expected.length; i++) {
+            String title = expected[i];
+            View item = list.getAdapter().getView(i, null, list);
+            assertNotNull(title, find(item, v -> v instanceof TextView && title.contentEquals(((TextView) v).getText())));
+        }
+    }
+
+    private void chooseMenuItem(String title) {
+        PopupWindow popup = Shadows.shadowOf(activity.getApplication()).getLatestPopupWindow();
+        assertNotNull(title, popup);
+        assertTrue(popup.isShowing());
+        View item = find(popup.getContentView(),
+                v -> v instanceof TextView && title.contentEquals(((TextView) v).getText()));
+        assertNotNull(title, item);
+        while (!item.isClickable() && item.getParent() instanceof View) {
+            item = (View) item.getParent();
+        }
+        assertTrue(title, item.performClick());
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private void finishPick(String filename, String text, String heading) throws Exception {
+        ShadowActivity.IntentForResult picked = Shadows.shadowOf(activity).getNextStartedActivityForResult();
+        assertNotNull(picked);
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, picked.intent.getAction());
+        assertTrue(picked.intent.hasCategory(Intent.CATEGORY_OPENABLE));
+        assertTrue(picked.intent.getBooleanExtra(Intent.EXTRA_LOCAL_ONLY, false));
+        File file = new File(activity.getCacheDir(), filename);
+        Files.write(file.toPath(), text.getBytes(StandardCharsets.UTF_8));
+        activity.onActivityResult(picked.requestCode, Activity.RESULT_OK, new Intent().setData(Uri.fromFile(file)));
+        await(() -> label(heading) != null);
+    }
+
+    private void tapPage(float fraction) {
+        View reader = find(v -> v instanceof ReadingView);
+        assertNotNull(reader);
+        long now = SystemClock.uptimeMillis();
+        for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+            MotionEvent event = MotionEvent.obtain(now, now + (action == MotionEvent.ACTION_UP ? 12 : 0),
+                    action, reader.getWidth() * fraction, reader.getHeight() * .5f, 0);
+            reader.dispatchTouchEvent(event);
+            event.recycle();
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private void click(String name) {
+        View view = label(name);
+        assertNotNull(name, view);
+        assertTrue(name, view.performClick());
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private void await(BooleanSupplier arrived) throws Exception {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        do {
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            if (arrived.getAsBoolean()) return;
+            Thread.sleep(10);
+        } while (System.nanoTime() < deadline);
+        fail("等待阅读界面更新超时");
+    }
+
+    private View label(String text) {
+        return find(v -> text.contentEquals(v.getContentDescription() == null ? "" : v.getContentDescription())
+                || (v instanceof TextView && text.contentEquals(((TextView) v).getText())));
+    }
+
+    private View find(Predicate<View> match) {
+        return find(activity.findViewById(android.R.id.content), match);
+    }
+
+    private View find(View view, Predicate<View> match) {
+        if (view == null || view.getVisibility() != View.VISIBLE) return null;
+        if (match.test(view)) return view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = find(group.getChildAt(i), match);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+}
