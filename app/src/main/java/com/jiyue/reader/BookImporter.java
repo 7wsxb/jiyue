@@ -2,9 +2,8 @@ package com.jiyue.reader;
 
 import android.content.ContentResolver;
 import android.content.Context;
-import android.database.Cursor;
+import android.content.SharedPreferences;
 import android.net.Uri;
-import android.provider.OpenableColumns;
 
 import java.io.BufferedInputStream;
 import java.io.File;
@@ -13,6 +12,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
@@ -31,42 +32,49 @@ public final class BookImporter {
     public static synchronized Book importBook(Context context, Uri uri) throws IOException {
         checkInterrupted();
         ContentResolver resolver = context.getContentResolver();
+        File library = Book.library(context);
+        SharedPreferences cache = ImportDocument.cache(context);
         // One import runs at a time. Retrying after process death reuses the temporary file.
         File source = new File(context.getCacheDir(), "selected-book.import");
         try {
-            String name = displayName(resolver, uri);
+            ImportDocument before = ImportDocument.inspect(resolver, uri);
+            String cached = before.cachedId(cache, uri, library);
+            if (cached != null) {
+                try {
+                    return loadIndexed(new File(library, cached));
+                } catch (IOException stale) {
+                    checkInterrupted();
+                    // The private book may have been cleared or partially removed.
+                }
+            }
+            if (cache.contains(uri.toString())) cache.edit().remove(uri.toString()).apply();
             String id;
             try (InputStream in = resolver.openInputStream(uri)) {
                 if (in == null) throw new IOException("无法打开所选文件。");
                 id = copyAndHash(in, source);
             }
-            Format format = formatOf(source, name, resolver.getType(uri));
-            Book book = index(source, Book.library(context), name, format, id);
-            if (format == Format.TXT || format == Format.EPUB) {
-                Library library = new Library(context);
-                // A content hash keeps its original format even if the picker later mislabels it.
-                if (library.format(book.id).isEmpty()) library.setFormat(book.id, format.name());
+            boolean remember = false;
+            if (before.hasVersion()) {
+                ImportDocument after = ImportDocument.inspect(resolver, uri);
+                if (after.hasVersion() && !before.sameVersion(after)) {
+                    throw new IOException("导入期间文件发生了变化，请重新打开。");
+                }
+                remember = before.sameVersion(after) && source.length() == before.size;
             }
+            Format format = formatOf(source, before.name, resolver.getType(uri));
+            Book book = index(source, library, before.name, format, id);
+            if (format == Format.TXT || format == Format.EPUB) {
+                Library shelf = new Library(context);
+                // A content hash keeps its original format even if the picker later mislabels it.
+                if (shelf.format(book.id).isEmpty()) shelf.setFormat(book.id, format.name());
+            }
+            if (remember) before.remember(cache, uri, book, library);
             return book;
         } catch (SecurityException e) {
             throw new IOException("无法访问所选文件，请重新选择。", e);
         } finally {
             source.delete();
         }
-    }
-
-    private static String displayName(ContentResolver resolver, Uri uri) {
-        try (Cursor cursor = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME},
-                null, null, null)) {
-            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
-                return cursor.getString(0);
-            }
-        } catch (RuntimeException ignored) {
-            // Some document providers expose only a MIME type.
-        }
-        String last = uri.getLastPathSegment();
-        if (last == null) return "";
-        return last.substring(last.lastIndexOf('/') + 1);
     }
 
     private static String copyAndHash(InputStream in, File source) throws IOException {
@@ -107,9 +115,17 @@ public final class BookImporter {
         discardStage(stage);
         File dest = new File(library, id);
         if (dest.isDirectory()) {
-            Book existing = Book.load(dest);
-            if (format == Format.EPUB && !CoverThumbnail.file(dest).isFile()) EpubText.restoreCover(source, dest);
-            return existing;
+            Book existing = null;
+            try {
+                existing = loadIndexed(dest);
+            } catch (IOException damaged) {
+                checkInterrupted();
+                // Rebuild from the fully hashed document, preserving the book's ID.
+            }
+            if (existing != null) {
+                if (format == Format.EPUB && !CoverThumbnail.file(dest).isFile()) EpubText.restoreCover(source, dest);
+                return existing;
+            }
         }
         if (!stage.mkdir()) throw new IOException("无法创建书籍目录。");
         try {
@@ -127,11 +143,37 @@ public final class BookImporter {
             }
             writer.finish(title);
             checkInterrupted();
-            if (!stage.renameTo(dest)) throw new IOException("无法保存书籍，请检查剩余空间后重试。");
+            if (dest.isDirectory()) {
+                // Publish rebuilt chapters first and the index last. A retry can repair a partial rebuild.
+                File[] files = stage.listFiles();
+                if (files == null) throw new IOException("无法读取临时书籍目录。");
+                for (File file : files) {
+                    if (!file.getName().equals("index")) replaceFile(file, dest);
+                }
+                replaceFile(new File(stage, "index"), dest);
+            } else if (!stage.renameTo(dest)) {
+                throw new IOException("无法保存书籍，请检查剩余空间后重试。");
+            }
             return Book.load(dest);
         } finally {
             discardStage(stage);
         }
+    }
+
+    private static Book loadIndexed(File directory) throws IOException {
+        Book book = Book.load(directory);
+        for (int i = 0; i < book.chapterCount(); i++) {
+            checkInterrupted();
+            long bytes = Book.chapterFile(directory, i).length();
+            int chars = book.chapterLength(i);
+            if (bytes < chars || bytes > chars * 4L) throw new IOException("正文不完整，请重新导入。");
+        }
+        return book;
+    }
+
+    private static void replaceFile(File source, File directory) throws IOException {
+        Files.move(source.toPath(), new File(directory, source.getName()).toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 
     private static Format formatOf(File source, String name, String mime) throws IOException {

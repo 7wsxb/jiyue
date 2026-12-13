@@ -5,9 +5,7 @@ import android.os.Handler;
 import android.os.Looper;
 
 import java.io.IOException;
-import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 
 /** Retains a submitted search across rotation and while its download is on screen. */
 final class ShelfSearch {
@@ -17,7 +15,7 @@ final class ShelfSearch {
     private Thread worker;
     private long generation;
     private String query = "";
-    private List<NovelSearch.Hit> hits = Collections.emptyList();
+    private NovelSearch.Report report = new NovelSearch.Report();
     private String status = "";
 
     ShelfSearch(Context context) { app = context.getApplicationContext(); }
@@ -38,13 +36,15 @@ final class ShelfSearch {
         render();
         worker = new Thread(() -> {
             try {
-                NovelSearch.Report result = new NovelSearch().aggregate(NovelSearch.loadSources(app), term,
+                List<NovelSearch.Source> sources = NovelSearch.loadSources(app);
+                NovelSearch.Report result = new NovelSearch().aggregate(sources, term,
                         partial -> main.post(() -> {
-                            if (request == generation) update(partial.hits, describe(partial));
+                            if (request == generation) update(partial, describe(partial));
                         }));
-                main.post(() -> finish(request, result.hits, describe(result)));
+                String message = sources.isEmpty() ? "暂无书源，无法在线搜书。" : describe(result);
+                main.post(() -> finish(request, result, message));
             } catch (IOException | RuntimeException err) {
-                main.post(() -> finish(request, Collections.emptyList(), "搜索失败：" +
+                main.post(() -> finish(request, new NovelSearch.Report(), "搜索失败：" +
                         (err.getMessage() == null ? "请检查网络后重试。" : err.getMessage())));
             }
         }, "jiyue-search");
@@ -56,37 +56,35 @@ final class ShelfSearch {
         if (worker != null) worker.interrupt();
         worker = null;
         query = status = "";
-        hits = Collections.emptyList();
+        report = new NovelSearch.Report();
     }
 
-    private void finish(long request, List<NovelSearch.Hit> found, String message) {
+    private void finish(long request, NovelSearch.Report snapshot, String message) {
         if (request != generation) return;
         worker = null;
-        update(found, message);
+        update(snapshot, message);
     }
 
-    private void update(List<NovelSearch.Hit> found, String message) {
-        hits = found;
+    private void update(NovelSearch.Report snapshot, String message) {
+        report = snapshot;
         status = message;
         render();
     }
 
     private static String describe(NovelSearch.Report report) {
         if (report.attempted == 0) return "请在书源管理中启用书源。";
-        StringBuilder message = new StringBuilder();
-        if (!report.hits.isEmpty()) message.append("找到 ").append(report.hits.size()).append(" 条结果");
-        else if (report.completed < report.attempted) message.append("正在搜索");
-        else if (report.failures.size() == report.attempted) message.append("本次查询的书源均未成功响应");
-        else message.append("没有找到相关书籍");
-        if (report.completed < report.attempted) message.append(" · 已查 ")
-                .append(report.completed).append(" / ").append(report.attempted).append(" 个书源");
-        for (Map.Entry<String, String> error : report.failures.entrySet()) {
-            message.append('\n').append(error.getKey()).append("：").append(error.getValue());
+        boolean searching = report.completed < report.attempted;
+        if (!report.hits.isEmpty()) {
+            return "找到 " + report.hits.size() + " 条结果" + (searching ? " · 搜索中" : "");
         }
-        return message.toString();
+        if (searching) return "正在搜索";
+        if (report.sourceStates.stream().allMatch(s -> s.status == NovelSearch.SourceStatus.FAILED)) {
+            return "本次搜索未取得结果";
+        }
+        return "没有找到相关书籍";
     }
 
     private void render() {
-        if (shelf != null) shelf.showOnlineResults(query, hits, status);
+        if (shelf != null) shelf.showOnlineResults(query, report, status);
     }
 }

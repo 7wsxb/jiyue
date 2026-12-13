@@ -3,9 +3,11 @@ package com.jiyue.reader;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.os.Parcelable;
@@ -17,7 +19,6 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewOutlineProvider;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.AbsListView;
@@ -26,14 +27,17 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.GridView;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.PopupWindow;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
@@ -52,9 +56,12 @@ final class ShelfView extends LinearLayout {
     private final OnlineActions actions;
     private final LinearLayout header;
     private final LinearLayout scopes;
+    private final HorizontalScrollView groupStrip;
+    private final LinearLayout groupTabs;
     private final FrameLayout body;
     private final OnlineResultsView online;
-    private final SourceManager sources;
+    final SourceManager sources;
+    private final ShelfManagement management;
     private final List<String> visibleBooks = new ArrayList<>();
     private final BooksAdapter adapter = new BooksAdapter();
     private List<String> books;
@@ -67,6 +74,7 @@ final class ShelfView extends LinearLayout {
     private boolean grid, searching, onlineMode = true;
     private String query = "";
     private String submitted = "";
+    private String group;
 
     ShelfView(Context c, Library library, ReadingSettings appearance, Runnable pick, Consumer<String> open,
               OnlineActions actions) {
@@ -76,7 +84,8 @@ final class ShelfView extends LinearLayout {
         importBook = pick;
         openBook = open;
         this.actions = actions;
-        books = library.books();
+        group = library.selectedGroup();
+        books = library.books(group);
         grid = library.gridMode();
 
         setId(R.id.shelf_screen);
@@ -88,6 +97,12 @@ final class ShelfView extends LinearLayout {
         scopes = Ui.row(c);
         scopes.setPadding(dp(16), 0, dp(8), 0);
         addView(scopes, Ui.MATCH, Ui.WRAP);
+        groupStrip = new HorizontalScrollView(c);
+        groupStrip.setHorizontalScrollBarEnabled(false);
+        groupTabs = Ui.row(c);
+        groupTabs.setPadding(dp(12), 0, dp(12), 0);
+        groupStrip.addView(groupTabs);
+        addView(groupStrip, Ui.MATCH, Ui.WRAP);
         FrameLayout content = new FrameLayout(c);
         addView(content, new LayoutParams(Ui.MATCH, 0, 1));
         body = new FrameLayout(c);
@@ -95,6 +110,8 @@ final class ShelfView extends LinearLayout {
         online = new OnlineResultsView(c, appearance, actions::download);
         content.addView(online, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
         sources = new SourceManager(c, appearance, this::clearOnlineResults);
+        management = new ShelfManagement(this, library, appearance, this::refreshGroupsAndBooks);
+        showGroups();
         showHeader();
         buildCollection();
     }
@@ -181,21 +198,64 @@ final class ShelfView extends LinearLayout {
         });
         header.addView(searchTarget, new LayoutParams(0, Ui.WRAP, 1));
         Ui.gap(header, 4);
-        header.addView(icon(R.drawable.shelf_add, "导入本地书", ink(), v -> importBook.run()), dp(44), dp(44));
-        header.addView(icon(R.drawable.shelf_more, "书架更多", ink(), this::shelfMenu), dp(44), dp(44));
+        header.addView(icon(R.drawable.shelf_add, "导入本地书", ink(), v -> importBook.run()), dp(48), dp(48));
+        header.addView(icon(R.drawable.shelf_more, "书架更多", ink(), this::shelfMenu), dp(48), dp(48));
     }
 
     private void showScopeControls() {
         scopes.removeAllViews();
         scopes.setVisibility(searching ? VISIBLE : GONE);
         body.setVisibility(searching && onlineMode ? GONE : VISIBLE);
+        groupStrip.setVisibility(searching && onlineMode ? GONE : VISIBLE);
         online.setVisibility(searching && onlineMode ? VISIBLE : GONE);
         if (!searching) return;
         addScope("在线搜书", true);
         Ui.gap(scopes, 6);
         addScope("本地书架", false);
         scopes.addView(new View(getContext()), new LayoutParams(0, 1, 1));
-        scopes.addView(textAction("书源管理", this::openSources));
+        if (onlineMode) scopes.addView(textAction("书源管理", this::openSources));
+        else scopes.addView(textAction("批量管理", this::manageVisibleBooks));
+    }
+
+    private void refreshGroupsAndBooks() {
+        group = library.selectedGroup();
+        books = library.books(group);
+        showGroups();
+        filterBooks();
+    }
+
+    private void showGroups() {
+        groupTabs.removeAllViews();
+        addGroupTab(Library.ALL, "全部");
+        addGroupTab(Library.UNGROUPED, "未分组");
+        for (Library.Group entry : library.groups()) addGroupTab(entry.id, entry.name);
+    }
+
+    private void addGroupTab(String id, String name) {
+        TextView tab = textAction(name, () -> {
+            if (id.equals(group)) return;
+            management.changeGroup(() -> library.selectGroup(id));
+            collection.setSelection(0);
+        });
+        tab.setSingleLine();
+        boolean selected = id.equals(group);
+        tab.setSelected(selected);
+        tab.setTextColor(selected ? ink() : muted());
+        if (selected) {
+            Ui.bold(tab);
+            tab.setBackground(Ui.surface(getContext(), appearance.panelInk(18), 12));
+        }
+        groupTabs.addView(tab);
+        if (selected) tab.post(() -> {
+            if (tab.getParent() == groupTabs && groupStrip.getWidth() > 0) {
+                groupStrip.scrollTo(tab.getLeft() - (groupStrip.getWidth() - tab.getWidth()) / 2, 0);
+            }
+        });
+    }
+
+    private void manageVisibleBooks() {
+        hideKeyboard();
+        management.batch(new ArrayList<>(visibleBooks));
     }
 
     private TextView textAction(String title, Runnable action) {
@@ -237,13 +297,13 @@ final class ShelfView extends LinearLayout {
     private void submitSearch() {
         String term = query.trim();
         if (term.isEmpty()) {
-            search.setError("请输入书名或作者");
+            Ui.feedback(this, appearance, "请输入书名或作者");
             search.requestFocus();
             return;
         }
         hideKeyboard();
         submitted = term;
-        online.display(java.util.Collections.emptyList(), "正在查询书源…");
+        online.beginSearch();
         actions.search(term);
     }
 
@@ -261,8 +321,8 @@ final class ShelfView extends LinearLayout {
         showHeader();
     }
 
-    void showOnlineResults(String term, List<NovelSearch.Hit> hits, String status) {
-        if (searching && onlineMode && !submitted.isEmpty() && submitted.equals(term)) online.display(hits, status);
+    void showOnlineResults(String term, NovelSearch.Report report, String status) {
+        if (searching && onlineMode && !submitted.isEmpty() && submitted.equals(term)) online.display(report, status);
     }
 
     boolean handleBack() {
@@ -333,17 +393,24 @@ final class ShelfView extends LinearLayout {
         for (String id : books) {
             if (term.isEmpty() || library.title(id).toLowerCase(Locale.ROOT).contains(term)) visibleBooks.add(id);
         }
-        emptyTitle.setText(term.isEmpty() ? "书架上还没有作品" : "没有找到相关书籍");
-        emptyHint.setVisibility(term.isEmpty() ? VISIBLE : GONE);
-        choose.setVisibility(term.isEmpty() ? VISIBLE : GONE);
+        boolean emptyShelf = term.isEmpty() && Library.ALL.equals(group);
+        emptyTitle.setText(!term.isEmpty() ? "没有找到相关书籍"
+                : emptyShelf ? "书架上还没有作品" : "这个分组还没有作品");
+        emptyHint.setVisibility(emptyShelf ? VISIBLE : GONE);
+        choose.setVisibility(emptyShelf ? VISIBLE : GONE);
         adapter.notifyDataSetChanged();
     }
 
     private void shelfMenu(View anchor) {
         LinearLayout options = Ui.column(getContext());
-        menuOption(options, "导入本地书", importBook);
-        menuOption(options, "书源管理", this::openSources);
-        menuOption(options, grid ? "切换至列表模式" : "切换至图墙模式", () -> {
+        menuOption(options, R.drawable.shelf_menu_batch, "批量管理", this::manageVisibleBooks);
+        menuOption(options, R.drawable.shelf_menu_group, "分组管理", management::groups);
+        menuRule(options);
+        menuOption(options, R.drawable.shelf_add, "导入本地书", importBook);
+        menuOption(options, R.drawable.shelf_menu_sources, "书源管理", this::openSources);
+        menuRule(options);
+        menuOption(options, grid ? R.drawable.reader_directory : R.drawable.shelf_menu_grid,
+                grid ? "切换至列表模式" : "切换至图墙模式", () -> {
             int first = collection.getFirstVisiblePosition();
             grid = !grid;
             library.setGridMode(grid);
@@ -355,21 +422,45 @@ final class ShelfView extends LinearLayout {
 
     private void bookMenu(View anchor, String id) {
         LinearLayout options = Ui.column(getContext());
+        TextView subject = label(library.title(id), 13, muted());
+        Ui.pad(subject, 12, 8);
+        subject.setMaxLines(2);
+        subject.setEllipsize(TextUtils.TruncateAt.END);
+        options.addView(subject, Ui.MATCH, Ui.WRAP);
+        menuRule(options);
         boolean pinned = library.isPinned(id);
-        menuOption(options, pinned ? "取消置顶" : "置顶", () -> {
+        menuOption(options, R.drawable.shelf_menu_pin, pinned ? "取消置顶" : "置顶", () -> {
             library.setPinned(id, !pinned);
-            books = library.books();
+            books = library.books(group);
             filterBooks();
         });
+        menuOption(options, R.drawable.shelf_menu_group, "移至分组", () -> management.move(Collections.singletonList(id)));
+        menuRule(options);
+        menuOption(options, R.drawable.shelf_menu_remove, "从书架移除", () -> management.remove(Collections.singletonList(id)));
         showPopup(anchor, options);
     }
 
-    private void menuOption(LinearLayout options, String title, Runnable action) {
-        TextView option = label(title, 15, ink());
-        Ui.pad(option, 16, 8);
+    private void menuRule(LinearLayout options) {
+        View line = new View(getContext());
+        line.setBackgroundColor(appearance.panelInk(25));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(Ui.MATCH, dp(1));
+        params.setMargins(dp(12), dp(3), dp(12), dp(3));
+        options.addView(line, params);
+    }
+
+    private void menuOption(LinearLayout options, int icon, String title, Runnable action) {
+        boolean destructive = icon == R.drawable.shelf_menu_remove;
+        TextView option = label(title, 15, destructive ? Ui.danger(appearance) : ink());
+        Ui.pad(option, 12, 8);
+        Drawable symbol = getContext().getDrawable(icon).mutate();
+        symbol.setTint(destructive ? Ui.danger(appearance) : Ui.accent(appearance));
+        symbol.setBounds(0, 0, dp(20), dp(20));
+        option.setCompoundDrawablesRelative(symbol, null, null, null);
+        option.setCompoundDrawablePadding(dp(12));
         option.setGravity(Gravity.CENTER_VERTICAL);
         option.setMinHeight(dp(48));
-        option.setBackground(tapEffect());
+        option.setBackground(new RippleDrawable(ColorStateList.valueOf(appearance.panelInk(28)),
+                null, Ui.surface(getContext(), Color.WHITE, 10)));
         option.setFocusable(true);
         option.setOnClickListener(v -> {
             popup.dismiss();
@@ -381,28 +472,35 @@ final class ShelfView extends LinearLayout {
     private void showPopup(View anchor, LinearLayout options) {
         if (popup != null) popup.dismiss();
         int background = appearance.shelfBackground();
-        options.setBackgroundColor(background);
-        options.setPadding(0, dp(4), 0, dp(4));
-        options.setMinimumWidth(dp(152));
-        options.setOutlineProvider(new ViewOutlineProvider() {
-            @Override public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(8));
-            }
-        });
-        options.setClipToOutline(true);
-        options.measure(MeasureSpec.makeMeasureSpec(getWidth(), MeasureSpec.AT_MOST),
+        Ui.pad(options, 6, 6);
+        options.measure(MeasureSpec.makeMeasureSpec(Math.min(dp(208), getWidth()), MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
-        popup = new PopupWindow(options, options.getMeasuredWidth(), Ui.WRAP, true);
-        popup.setBackgroundDrawable(Ui.surface(getContext(), background, 8));
-        popup.setElevation(dp(8));
+        popup = new PopupWindow(getContext());
+        int available = popup.getMaxAvailableHeight(anchor, dp(2));
+        if (available > 0 && options.getMeasuredHeight() > available) {
+            ScrollView scroll = new ScrollView(getContext());
+            scroll.addView(options);
+            popup.setContentView(scroll);
+            popup.setHeight(available);
+        } else {
+            popup.setContentView(options);
+            popup.setHeight(Ui.WRAP);
+        }
+        popup.setWidth(options.getMeasuredWidth());
+        popup.setFocusable(true);
+        GradientDrawable surface = Ui.surface(getContext(), background, 16);
+        surface.setStroke(dp(1), appearance.panelInk(36));
+        popup.setBackgroundDrawable(surface);
+        popup.setElevation(dp(7));
         popup.setOutsideTouchable(true);
         popup.setOnDismissListener(() -> popup = null);
-        popup.showAsDropDown(anchor, 0, 0, Gravity.END);
+        popup.showAsDropDown(anchor, 0, dp(2), Gravity.END);
     }
 
     @Override protected void onDetachedFromWindow() {
         if (popup != null) popup.dismiss();
         sources.close();
+        management.close();
         super.onDetachedFromWindow();
     }
 
@@ -412,6 +510,7 @@ final class ShelfView extends LinearLayout {
         state.putBoolean("search", searching);
         state.putBoolean("online", onlineMode);
         state.putString("query", query);
+        sources.saveReport(state);
         state.putInt("first", collection.getFirstVisiblePosition());
         View first = collection.getChildAt(0);
         if (first != null) state.putInt("offset", first.getTop() - collection.getPaddingTop());
@@ -425,6 +524,7 @@ final class ShelfView extends LinearLayout {
         }
         Bundle state = (Bundle) saved;
         super.onRestoreInstanceState(state.getParcelable("parent"));
+        sources.restoreReport(state);
         if (submitted.isEmpty()) {
             searching = state.getBoolean("search");
             onlineMode = state.getBoolean("online", true);
@@ -489,10 +589,9 @@ final class ShelfView extends LinearLayout {
             if (grid) {
                 setPadding(0, 0, 0, dp(16));
                 addView(jacket, Ui.MATCH, Ui.WRAP);
-                more.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF),
-                        Ui.surface(c, 0xAA292929, 16), null));
-                FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(dp(32), dp(32), Gravity.END | Gravity.BOTTOM);
-                corner.setMargins(0, 0, dp(3), dp(3));
+                more.setBackground(new InsetDrawable(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF),
+                        Ui.surface(c, 0xAA292929, 16), null), dp(8)));
+                FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END | Gravity.BOTTOM);
                 jacket.addView(more, corner);
                 Ui.gap(this, 6);
                 addView(title, Ui.MATCH, Ui.WRAP);
@@ -507,7 +606,7 @@ final class ShelfView extends LinearLayout {
                 Ui.gap(words, 6);
                 words.addView(progress, Ui.MATCH, Ui.WRAP);
                 addView(words, Ui.weight());
-                addView(more, dp(44), dp(44));
+                addView(more, dp(48), dp(48));
             }
         }
 

@@ -1,8 +1,12 @@
 package com.jiyue.reader;
 
-import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
+import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -13,7 +17,6 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.ArrayList;
@@ -32,7 +35,10 @@ final class OnlineResultsView extends LinearLayout {
     private final ListView results;
     private final List<List<NovelSearch.Hit>> books = new ArrayList<>();
     private final ResultAdapter adapter = new ResultAdapter();
-    private AlertDialog details;
+    private List<NovelSearch.SourceState> sourceStates = Collections.emptyList();
+    private boolean statesExpanded;
+    private int succeeded;
+    private ActionSheet details;
 
     OnlineResultsView(Context c, ReadingSettings appearance, Consumer<NovelSearch.Hit> download) {
         super(c);
@@ -46,7 +52,14 @@ final class OnlineResultsView extends LinearLayout {
         results = new ListView(c);
         results.setDivider(null);
         results.setAdapter(adapter);
-        results.setOnItemClickListener((parent, view, position, id) -> showDetails(books.get(position)));
+        results.setOnItemClickListener((parent, view, position, id) -> {
+            if (position < books.size()) {
+                showDetails(books.get(position));
+            } else if (position == books.size() && !sourceStates.isEmpty()) {
+                statesExpanded = !statesExpanded;
+                adapter.notifyDataSetChanged();
+            }
+        });
         addView(results, new LayoutParams(Ui.MATCH, 0, 1));
         empty = Ui.text(c, "", 15, appearance.panelInk(178));
         empty.setGravity(Gravity.CENTER);
@@ -57,11 +70,24 @@ final class OnlineResultsView extends LinearLayout {
     }
 
     void clear() {
-        display(Collections.emptyList(), "输入书名或作者后，点「搜索」");
+        statesExpanded = false;
+        display(null, "输入书名或作者后，点「搜索」");
     }
 
-    void display(List<NovelSearch.Hit> hits, String status) {
+    void beginSearch() {
+        statesExpanded = false;
+        display(null, "正在查询书源…");
+        results.setSelection(0);
+    }
+
+    void display(NovelSearch.Report report, String status) {
+        sourceStates = report == null ? Collections.emptyList() : report.sourceStates;
+        succeeded = 0;
+        for (NovelSearch.SourceState source : sourceStates) {
+            if (source.status == NovelSearch.SourceStatus.SUCCEEDED) succeeded++;
+        }
         Map<String, List<NovelSearch.Hit>> grouped = new LinkedHashMap<>();
+        List<NovelSearch.Hit> hits = report == null ? Collections.emptyList() : report.hits;
         for (NovelSearch.Hit hit : hits) {
             String author = hit.author.isEmpty() ? hit.url : hit.author;
             String key = hit.title.trim().toLowerCase(Locale.ROOT) + "\n" + author.trim().toLowerCase(Locale.ROOT);
@@ -69,23 +95,67 @@ final class OnlineResultsView extends LinearLayout {
         }
         books.clear();
         books.addAll(grouped.values());
-        summary.setText(status);
-        summary.setVisibility(books.isEmpty() ? GONE : VISIBLE);
-        empty.setText(status);
-        empty.setVisibility(books.isEmpty() ? VISIBLE : GONE);
-        results.setVisibility(books.isEmpty() ? GONE : VISIBLE);
+        boolean showList = !sourceStates.isEmpty() || !books.isEmpty();
+        TextView statusView = showList ? summary : empty;
+        if (!TextUtils.equals(statusView.getText(), status)) statusView.setText(status);
+        summary.setVisibility(showList ? VISIBLE : GONE);
+        empty.setVisibility(showList ? GONE : VISIBLE);
+        results.setVisibility(showList ? VISIBLE : GONE);
         adapter.notifyDataSetChanged();
-        results.setSelection(0);
     }
 
     private final class ResultAdapter extends BaseAdapter {
-        @Override public int getCount() { return books.size(); }
-        @Override public List<NovelSearch.Hit> getItem(int pos) { return books.get(pos); }
+        private static final int BOOK = 0, SOURCE_TOGGLE = 1, SOURCE = 2;
+        @Override public int getCount() {
+            if (sourceStates.isEmpty()) return books.size();
+            return books.size() + 1 + (statesExpanded ? sourceStates.size() : 0);
+        }
+        @Override public int getViewTypeCount() { return 3; }
+        @Override public int getItemViewType(int pos) {
+            if (pos < books.size()) return BOOK;
+            return pos == books.size() ? SOURCE_TOGGLE : SOURCE;
+        }
+        @Override public Object getItem(int pos) {
+            switch (getItemViewType(pos)) {
+                case BOOK: return books.get(pos);
+                case SOURCE_TOGGLE: return succeeded + " / " + sourceStates.size() + " 个书源成功  " + (statesExpanded ? "▴" : "▾");
+                default: return sourceDescription(sourceStates.get(pos - books.size() - 1));
+            }
+        }
+        @Override public boolean areAllItemsEnabled() { return false; }
+        @Override public boolean isEnabled(int position) { return getItemViewType(position) != SOURCE; }
         @Override public long getItemId(int pos) { return pos; }
         @Override public View getView(int position, View recycled, ViewGroup parent) {
-            ResultRow row = recycled == null ? new ResultRow() : (ResultRow) recycled;
-            row.bind(getItem(position));
+            int type = getItemViewType(position);
+            if (type == BOOK) {
+                ResultRow row = recycled == null ? new ResultRow() : (ResultRow) recycled;
+                row.bind(books.get(position));
+                return row;
+            }
+            boolean toggle = type == SOURCE_TOGGLE;
+            TextView row = (TextView) recycled;
+            if (row == null) {
+                row = Ui.text(getContext(), "", toggle ? 15 : 14, toggle ? Ui.accent(appearance) : appearance.panelInk(180));
+                row.setLayoutParams(new AbsListView.LayoutParams(Ui.MATCH, Ui.WRAP));
+                row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                row.setMinHeight(Ui.dp(getContext(), 48));
+                Ui.pad(row, 18, 10);
+            }
+            row.setText((String) getItem(position));
+            if (toggle) row.setContentDescription(sourceStates.size() + " 个书源中 " + succeeded
+                    + " 个成功，" + (statesExpanded ? "收起书源状态" : "展开书源状态"));
             return row;
+        }
+    }
+
+    private static String sourceDescription(NovelSearch.SourceState state) {
+        String label = state.source.name + " · ";
+        switch (state.status) {
+            case QUEUED: return label + "等待中";
+            case RUNNING: return label + "查询中";
+            case SUCCEEDED: return label + "成功（" + state.hitCount + " 条结果）";
+            case FAILED: return label + "失败\n" + state.failure;
+            default: throw new AssertionError(state.status);
         }
     }
 
@@ -122,40 +192,55 @@ final class OnlineResultsView extends LinearLayout {
     }
 
     private void showDetails(List<NovelSearch.Hit> editions) {
-        Context c = getContext();
+        if (details != null) details.dismiss();
         NovelSearch.Hit first = editions.get(0);
-        AlertDialog.Builder builder = new AlertDialog.Builder(c, appearance.dark()
-                ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert);
-        LinearLayout panel = Ui.column(builder.getContext());
-        Ui.pad(panel, 20, 10);
+        ActionSheet sheet = new ActionSheet(getContext(), appearance, first.title);
+        Context c = sheet.getContext();
+        LinearLayout panel = Ui.column(c);
         if (!first.author.isEmpty()) {
-            panel.addView(Ui.text(c, first.author, 15, appearance.panelText()));
-            Ui.gap(panel, 12);
+            panel.addView(Ui.text(c, "作者 · " + first.author, 14, appearance.panelInk(186)));
+            Ui.gap(panel, 16);
         }
-        panel.addView(Ui.text(c, "下载来源", 13, appearance.panelInk(170)));
-        RadioGroup sources = new RadioGroup(builder.getContext());
+        TextView heading = Ui.text(c, "下载来源", 15, appearance.panelText());
+        Ui.bold(heading);
+        panel.addView(heading);
+        Ui.gap(panel, 8);
+        RadioGroup sources = new RadioGroup(c);
+        sources.setOrientation(VERTICAL);
         panel.addView(sources);
         for (int i = 0; i < editions.size(); i++) {
             NovelSearch.Hit hit = editions.get(i);
-            RadioButton choice = new RadioButton(builder.getContext());
+            RadioButton choice = new RadioButton(c);
             choice.setId(View.generateViewId());
             choice.setTag(i);
-            choice.setText(hit.source.name + (hit.latest.isEmpty() ? "" : "\n最新：" + hit.latest));
+            choice.setText(sheet.labelWithDetail(hit.source.name + (hit.latest.isEmpty() ? "" : "\n最新：" + hit.latest)));
+            choice.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             choice.setTextColor(appearance.panelText());
-            choice.setMinHeight(Ui.dp(c, 48));
-            sources.addView(choice);
+            choice.setTextSize(16);
+            choice.setMinHeight(Ui.dp(c, 52));
+            choice.setButtonTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}},
+                    new int[]{sheet.accent(), appearance.panelInk(155)}));
+            GradientDrawable selected = Ui.surface(c, (sheet.accent() & 0x00ffffff) | 0x11000000, 12);
+            selected.setStroke(Ui.dp(c, 1), sheet.accent());
+            StateListDrawable cards = new StateListDrawable();
+            cards.addState(new int[]{android.R.attr.state_checked}, selected);
+            cards.addState(new int[]{}, Ui.surface(c, appearance.panelInk(12), 12));
+            choice.setBackground(new RippleDrawable(ColorStateList.valueOf(appearance.panelInk(25)), cards, null));
+            choice.setPaddingRelative(Ui.dp(c, 8), Ui.dp(c, 9), Ui.dp(c, 12), Ui.dp(c, 9));
+            RadioGroup.LayoutParams row = new RadioGroup.LayoutParams(Ui.MATCH, Ui.WRAP);
+            if (i > 0) row.topMargin = Ui.dp(c, 6);
+            sources.addView(choice, row);
             if (i == 0) sources.check(choice.getId());
         }
-        ScrollView scroll = new ScrollView(c);
-        scroll.addView(panel);
-        details = builder.setTitle(first.title).setView(scroll)
-                .setNegativeButton("返回", null)
-                .setPositiveButton("下载全本", (dialog, which) -> {
-                    View selected = sources.findViewById(sources.getCheckedRadioButtonId());
-                    download.accept(editions.get((Integer) selected.getTag()));
-                }).create();
-        details.setOnDismissListener(dialog -> details = null);
-        details.show();
+        sheet.content(panel);
+        sheet.action(DialogInterface.BUTTON_NEGATIVE, "返回", null);
+        sheet.action(DialogInterface.BUTTON_POSITIVE, "下载全本", () -> {
+            View selected = sources.findViewById(sources.getCheckedRadioButtonId());
+            download.accept(editions.get((Integer) selected.getTag()));
+        });
+        details = sheet;
+        sheet.setOnDismissListener(dialog -> { if (details == sheet) details = null; });
+        sheet.show();
     }
 
     @Override protected void onDetachedFromWindow() {
