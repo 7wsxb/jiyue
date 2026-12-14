@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.BooleanSupplier;
+import java.lang.reflect.Modifier;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
@@ -90,6 +91,8 @@ public class ReadAloudServiceTest {
     }
 
     @Test public void serviceReportsMissingOfflineChineseVoiceAndKeepsBookmark() throws Exception {
+        assertTrue("Service 必须可被 Android 框架反射实例化",
+                Modifier.isPublic(ReadAloudService.class.getModifiers()));
         controller = Robolectric.buildService(ReadAloudService.class).create();
         service = controller.get();
         List<ReadAloudState> states = new ArrayList<>();

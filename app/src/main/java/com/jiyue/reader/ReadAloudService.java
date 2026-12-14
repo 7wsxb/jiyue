@@ -38,7 +38,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 /** Single app-wide TTS playback service with foreground notification and media controls. */
-final class ReadAloudService extends Service {
+public final class ReadAloudService extends Service {
     interface Client {
         void onReadAloudState(ReadAloudState state);
     }
