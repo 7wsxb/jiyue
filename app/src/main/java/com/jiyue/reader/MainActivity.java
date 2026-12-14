@@ -1,9 +1,9 @@
 package com.jiyue.reader;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.net.Uri;
@@ -21,12 +21,13 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import java.io.IOException;
+import java.io.InputStream;
 
 public final class MainActivity extends Activity {
     private static final int PICK_BOOK = 41;
+    static final int PICK_SOURCE = 43;
     private Library library;
     private ShelfView shelf;
     private ShelfSearch search;
@@ -42,10 +43,12 @@ public final class MainActivity extends Activity {
     private Layer layer = Layer.TEXT;
     private Layer restoreLayer = Layer.TEXT;
     private String restoreSettingsPage = "main";
-    private AlertDialog errorDialog;
+    private ActionSheet errorDialog;
     private String errorDetails;
     private boolean importError;
     private PendingBook pending;
+    private SourceFileJob sourceJob;
+    private ActionSheet sourceProgress;
     private int chapter;
     private float progress;
     private boolean resumed;
@@ -59,10 +62,18 @@ public final class MainActivity extends Activity {
     };
 
     @Override protected void onCreate(Bundle state) {
+        if (state != null && state.getInt("stateVersion") == 0) {
+            // The only platform fragments saved through 0.4.2 were the retired file dialogs.
+            state.remove("android:fragments");
+        }
         super.onCreate(state);
         library = new Library(this);
         settings = new ReadingSettings(this);
         Retained previous = (Retained) getLastNonConfigurationInstance();
+        if (previous == null) {
+            Context app = getApplicationContext();
+            new Thread(() -> LegacyStorageCleanup.run(app), "release-legacy-grants").start();
+        }
         search = previous == null ? new ShelfSearch(this) : previous.search;
         boolean reconfigured = state != null && previous != null;
         if (reconfigured) {
@@ -77,6 +88,11 @@ public final class MainActivity extends Activity {
             openStored(library.active());
         } else {
             showShelf();
+            if (previous != null && previous.sourceJob != null) {
+                attachSourceImport(previous.sourceJob);
+            } else if (state != null && state.getBoolean("importingSource")) {
+                shelf.sources.showImportError("上次导入被中断，请查看书源列表后重试。");
+            }
             if (state != null && state.containsKey("error")) {
                 showError(state.getBoolean("importError"), state.getString("error"));
             }
@@ -113,6 +129,17 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_SOURCE) {
+            if (shelf == null || sourceJob != null) return;
+            if (result != RESULT_OK || data == null || data.getData() == null) {
+                shelf.sources.show();
+            } else {
+                SourceFileJob job = new SourceFileJob(getApplicationContext(), data.getData());
+                attachSourceImport(job);
+                job.start();
+            }
+            return;
+        }
         if (request != PICK_BOOK || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         Context app = getApplicationContext();
@@ -122,6 +149,16 @@ public final class MainActivity extends Activity {
     private void openStored(String id) {
         Context app = getApplicationContext();
         startWork(false, () -> Book.load(app, id));
+    }
+
+    private void attachSourceImport(SourceFileJob job) {
+        sourceJob = job;
+        sourceProgress = new ActionSheet(this, settings, "正在导入书源");
+        sourceProgress.message("正在读取书源文件并检查重复地址…");
+        sourceProgress.setCancelable(false);
+        sourceProgress.show();
+        job.owner = this;
+        job.deliver();
     }
 
     private void startWork(boolean importing, BookJob job) {
@@ -191,11 +228,11 @@ public final class MainActivity extends Activity {
     private void showError(boolean importing, String details) {
         importError = importing;
         errorDetails = details;
-        errorDialog = new AlertDialog.Builder(this)
-                .setTitle(importing ? "导入失败" : "打开失败")
-                .setMessage(details)
-                .setPositiveButton("重新选择文件", (dialog, which) -> pickBook())
-                .setNegativeButton("返回书架", null).show();
+        errorDialog = new ActionSheet(this, settings, importing ? "导入失败" : "打开失败");
+        errorDialog.message(details);
+        errorDialog.action(DialogInterface.BUTTON_NEGATIVE, "返回书架", null);
+        errorDialog.action(DialogInterface.BUTTON_POSITIVE, "重新选择文件", this::pickBook);
+        errorDialog.show();
     }
 
     private void openReader(Book book) {
@@ -402,6 +439,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        if (sourceJob != null) sourceJob.deliver();
         scheduleAutoRead();
     }
 
@@ -414,6 +452,8 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
+        state.putInt("stateVersion", 1);
+        state.putBoolean("importingSource", sourceJob != null);
         state.putString("readerLayer", layer.name());
         state.putString("settingsPage", settings.page());
         if (errorDialog != null && errorDialog.isShowing()) {
@@ -425,7 +465,7 @@ public final class MainActivity extends Activity {
 
     @Override public Object onRetainNonConfigurationInstance() {
         // Restore controls across rotations, but start a fresh reading session with text alone.
-        return new Retained(pending, search);
+        return new Retained(pending, search, sourceJob);
     }
 
     private void closeReader() {
@@ -455,18 +495,72 @@ public final class MainActivity extends Activity {
             if (!isChangingConfigurations()) pending.cancel();
         }
         if (errorDialog != null) errorDialog.dismiss();
+        if (sourceJob != null) {
+            sourceJob.owner = null;
+            if (!isChangingConfigurations()) sourceJob.interrupt();
+        }
+        if (sourceProgress != null) sourceProgress.dismiss();
         closeReader();
         super.onDestroy();
     }
 
-    private void message(String value) { Toast.makeText(this, value, Toast.LENGTH_LONG).show(); }
+    private void message(String value) { Ui.feedback(getWindow().getDecorView(), settings, value); }
 
     private interface BookJob { Book run() throws IOException; }
 
     private static final class Retained {
         final PendingBook work;
         final ShelfSearch search;
-        Retained(PendingBook work, ShelfSearch search) { this.work = work; this.search = search; }
+        final SourceFileJob sourceJob;
+        Retained(PendingBook work, ShelfSearch search, SourceFileJob sourceJob) {
+            this.work = work;
+            this.search = search;
+            this.sourceJob = sourceJob;
+        }
+    }
+
+    private static final class SourceFileJob extends Thread {
+        private final Context app;
+        private final Uri uri;
+        private MainActivity owner;
+        private boolean finished;
+        private String error;
+        private NovelSearch.ImportResult result;
+
+        SourceFileJob(Context app, Uri uri) {
+            super("jiyue-source-import");
+            this.app = app;
+            this.uri = uri;
+        }
+
+        @Override public void run() {
+            try (InputStream in = app.getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("无法读取所选文件，请重新选择。");
+                String json = SourceImportText.read(in);
+                if (!isInterrupted()) result = NovelSearch.importSources(app, json);
+            } catch (SecurityException e) {
+                error = "无法访问所选文件，请重新选择。";
+            } catch (IOException | IllegalArgumentException e) {
+                error = e.getLocalizedMessage();
+            } catch (RuntimeException e) {
+                error = "无法读取或保存书源，请重试。";
+            }
+            new Handler(Looper.getMainLooper()).post(() -> {
+                finished = true;
+                deliver();
+            });
+        }
+
+        void deliver() {
+            if (!finished || owner == null || !owner.resumed || owner.isFinishing() || owner.isDestroyed()) return;
+            MainActivity target = owner;
+            owner = null;
+            target.sourceJob = null;
+            target.sourceProgress.dismiss();
+            target.sourceProgress = null;
+            if (result != null) target.shelf.sources.showImportResult(result);
+            else target.shelf.sources.showImportError(error == null ? "无法读取所选书源文件。" : error);
+        }
     }
 
     /** Keeps an in-flight import attached to the replacement activity after a rotation. */

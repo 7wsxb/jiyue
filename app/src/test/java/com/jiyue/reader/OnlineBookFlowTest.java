@@ -1,6 +1,6 @@
 package com.jiyue.reader;
 
-import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,7 +21,7 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.ConscryptMode;
 import org.robolectric.annotation.GraphicsMode;
-import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.shadows.ShadowDialog;
 
 import java.io.ByteArrayOutputStream;
 import java.io.BufferedReader;
@@ -87,27 +87,28 @@ public class OnlineBookFlowTest {
         activity = controller.get();
         String site = "https://127.0.0.1:" + server.getLocalPort() + "/";
         for (NovelSearch.Source source : NovelSearch.loadSources(activity)) {
-            boolean selected = source.id.equals("so-2") || source.id.equals("so-10");
-            NovelSearch.saveSource(activity, source, site, selected);
+            if (source.id.equals("so-2")) NovelSearch.saveSource(activity, source, site + "shuhaige/", true);
+            if (source.id.equals("so-10")) NovelSearch.saveSource(activity, source, site, true);
         }
 
         click("搜索书名或作者");
         ((EditText) view(EditText.class::isInstance)).setText("林舟");
         click("搜索");
         await(() -> label("找到 2 条结果") != null);
-        assertTrue(requests.contains("POST /search.html"));
+        assertTrue(requests.contains("POST /shuhaige/search.html"));
         assertTrue(requests.contains("POST /s.php"));
         ListView results = (ListView) view(ListView.class::isInstance);
-        assertEquals(1, results.getCount());
+        assertEquals(2, results.getCount());
+        assertEquals("2 / 2 个书源成功  ▾", results.getItemAtPosition(1));
         chooseFirst(results);
-        AlertDialog details = ShadowAlertDialog.getLatestAlertDialog();
+        ActionSheet details = (ActionSheet) ShadowDialog.getLatestDialog();
         RadioGroup editions = (RadioGroup) find(details.getWindow().getDecorView(), RadioGroup.class::isInstance);
         assertEquals(2, editions.getChildCount());
         RadioButton chosen = (RadioButton) find(editions, v -> v instanceof RadioButton
                 && ((RadioButton) v).getText().toString().startsWith("笔趣阁365"));
         assertNotNull(chosen);
         editions.check(chosen.getId());
-        details.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        details.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
         idle();
         assertTrue(directoryRequested.await(5, TimeUnit.SECONDS));
         controller.recreate();
@@ -189,7 +190,7 @@ public class OnlineBookFlowTest {
         while (offset < length && (count = input.read(form, offset, length - offset)) >= 0) offset += count;
         String body = URLDecoder.decode(new String(form, 0, offset), "UTF-8");
         String html = null;
-        if (path.equals("/search.html") && method.equals("POST") && body.contains("searchkey=林舟")) {
+        if (path.equals("/shuhaige/search.html") && method.equals("POST") && body.contains("searchkey=林舟")) {
             html = "<div id=sitembox><dl><dd><h3><a href='/other/'>海上来信</a></h3></dd>"
                     + "<dd></dd><dd><span>作者：林舟</span></dd></dl></div>";
         } else if (path.equals("/s.php") && method.equals("POST") && body.contains("s=林舟")) {

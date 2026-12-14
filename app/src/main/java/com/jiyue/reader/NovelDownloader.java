@@ -157,7 +157,7 @@ final class NovelDownloader {
         if (template.contains("%s")) {
             JSONObject book = hit.source.rule.optJSONObject("book");
             String expression = book == null ? "" : book.optString("url");
-            String declaredBase = hit.source.defaultUrl;
+            String declaredBase = hit.source.ruleBaseUrl;
             if (expression.startsWith(declaredBase)) expression = expression.substring(declaredBase.length());
             String location = pathInSource(hit.url);
             Matcher match = Pattern.compile(expression).matcher(location);

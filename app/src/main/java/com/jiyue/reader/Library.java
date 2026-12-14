@@ -7,48 +7,215 @@ import org.json.JSONArray;
 import org.json.JSONException;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.UUID;
 
 final class Library {
+    static final String ALL = "all";
+    static final String UNGROUPED = "";
+    private static final String[] SHELF_RECORD_KEYS = {
+            "title.", "sections.", "chapter.", "offset.", "chapterTitle.", "progress.", "pinned.", "group."
+    };
+    // Foreground activities and import workers can own separate Library instances.
+    private static final Object SHELF_LOCK = new Object();
     private final SharedPreferences prefs;
+
+    static final class Group {
+        final String id, name;
+        Group(String id, String name) {
+            this.id = id;
+            this.name = name;
+        }
+    }
 
     Library(Context context) {
         prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE);
     }
 
     List<String> books() {
-        List<String> pinned = new ArrayList<>();
-        List<String> others = new ArrayList<>();
-        for (String id : recentBooks()) {
-            if (isPinned(id)) pinned.add(id);
-            else others.add(id);
-        }
-        pinned.addAll(others);
-        return pinned;
+        return books(ALL);
     }
 
-    private List<String> recentBooks() {
+    List<String> books(String groupId) {
+        synchronized (SHELF_LOCK) {
+            List<String> pinned = new ArrayList<>();
+            List<String> others = new ArrayList<>();
+            for (String id : ids("books")) {
+                if (!ALL.equals(groupId) && !groupOf(id).equals(groupId)) continue;
+                if (isPinned(id)) pinned.add(id);
+                else others.add(id);
+            }
+            pinned.addAll(others);
+            return pinned;
+        }
+    }
+
+    private List<String> ids(String key) {
         List<String> ids = new ArrayList<>();
         try {
-            JSONArray list = new JSONArray(prefs.getString("books", "[]"));
+            JSONArray list = new JSONArray(prefs.getString(key, "[]"));
             for (int i = 0; i < list.length(); i++) {
                 ids.add(list.getString(i));
             }
         } catch (JSONException ignored) {
-            // A subsequent successful import will rebuild the shelf index.
+            // Preserve any readable IDs from an older or damaged index.
         }
         return ids;
     }
 
     void opened(Book book) {
-        List<String> ids = recentBooks();
-        ids.remove(book.id);
-        ids.add(0, book.id);
-        prefs.edit().putString("books", new JSONArray(ids).toString())
-                .putString("title." + book.id, book.title)
-                .putInt("sections." + book.id, book.chapterCount())
-                .putString("active", book.id).apply();
+        synchronized (SHELF_LOCK) {
+            List<String> ids = ids("books");
+            ids.remove(book.id);
+            ids.add(0, book.id);
+            prefs.edit().putString("books", new JSONArray(ids).toString())
+                    .putString("title." + book.id, book.title)
+                    .putInt("sections." + book.id, book.chapterCount())
+                    .putString("active", book.id).apply();
+        }
+    }
+
+    String groupOf(String bookId) { return prefs.getString("group." + bookId, UNGROUPED); }
+
+    List<Group> groups() {
+        synchronized (SHELF_LOCK) {
+            List<Group> groups = new ArrayList<>();
+            for (String id : ids("groups")) {
+                String name = prefs.getString("groupName." + id, null);
+                if (name != null) groups.add(new Group(id, name));
+            }
+            return groups;
+        }
+    }
+
+    String selectedGroup() {
+        synchronized (SHELF_LOCK) {
+            String selected = prefs.getString("selectedGroup", ALL);
+            return UNGROUPED.equals(selected) || prefs.contains("groupName." + selected) ? selected : ALL;
+        }
+    }
+
+    void selectGroup(String id) {
+        synchronized (SHELF_LOCK) {
+            if (!ALL.equals(id) && !UNGROUPED.equals(id)) requireGroup(id);
+            prefs.edit().putString("selectedGroup", id).apply();
+        }
+    }
+
+    String createGroup(String name) { return createGroup(name, Collections.emptyList()); }
+
+    String createGroup(String name, Collection<String> initialBooks) {
+        synchronized (SHELF_LOCK) {
+            String validName = checkedName(name, null);
+            List<String> groups = ids("groups");
+            if (groups.size() >= 50) throw new IllegalArgumentException("最多可以创建 50 个分组。");
+            String id = UUID.randomUUID().toString();
+            groups.add(id);
+            SharedPreferences.Editor edit = prefs.edit().putString("groups", new JSONArray(groups).toString())
+                    .putString("groupName." + id, validName);
+            assignBooks(edit, initialBooks, id);
+            edit.apply();
+            return id;
+        }
+    }
+
+    void renameGroup(String id, String name) {
+        synchronized (SHELF_LOCK) {
+            requireGroup(id);
+            prefs.edit().putString("groupName." + id, checkedName(name, id)).apply();
+        }
+    }
+
+    private String checkedName(String input, String exceptId) {
+        String name = input == null ? "" : input.replaceAll("^[\\s\\p{Z}]+|[\\s\\p{Z}]+$", "");
+        if (name.isEmpty()) throw new IllegalArgumentException("请输入分组名称。");
+        if (name.length() > 20) throw new IllegalArgumentException("分组名称最多 20 个字。");
+        if ("全部".equals(name) || "未分组".equals(name)) throw new IllegalArgumentException("这是内置分组的名称。");
+        for (Group existing : groups()) {
+            if (!existing.id.equals(exceptId) && existing.name.equalsIgnoreCase(name)) {
+                throw new IllegalArgumentException("已存在同名分组。");
+            }
+        }
+        return name;
+    }
+
+    private void requireGroup(String id) {
+        if (!prefs.contains("groupName." + id)) throw new IllegalArgumentException("这个分组已不存在。");
+    }
+
+    void moveBooks(Collection<String> bookIds, String groupId) {
+        synchronized (SHELF_LOCK) {
+            if (!UNGROUPED.equals(groupId)) requireGroup(groupId);
+            SharedPreferences.Editor edit = prefs.edit();
+            assignBooks(edit, bookIds, groupId);
+            edit.apply();
+        }
+    }
+
+    private void assignBooks(SharedPreferences.Editor edit, Collection<String> bookIds, String groupId) {
+        if (bookIds.isEmpty()) return;
+        Set<String> onShelf = new HashSet<>(ids("books"));
+        for (String book : bookIds) {
+            if (!onShelf.contains(book)) continue;
+            if (UNGROUPED.equals(groupId)) edit.remove("group." + book);
+            else edit.putString("group." + book, groupId);
+        }
+    }
+
+    void dissolveGroup(String id) { removeGroup(id, null); }
+
+    void deleteGroup(String id, Collection<String> confirmedMembers) {
+        if (confirmedMembers == null) throw new IllegalArgumentException("请确认将移除的书籍。");
+        removeGroup(id, confirmedMembers);
+    }
+
+    private void removeGroup(String id, Collection<String> confirmedMembers) {
+        synchronized (SHELF_LOCK) {
+            requireGroup(id);
+            List<String> members = books(id);
+            if (confirmedMembers != null && !new HashSet<>(members).equals(new HashSet<>(confirmedMembers))) {
+                throw new IllegalArgumentException("分组内的书籍已变动，请重新确认。");
+            }
+            List<String> groups = ids("groups");
+            groups.remove(id);
+            SharedPreferences.Editor edit = prefs.edit().remove("groupName." + id)
+                    .putString("groups", new JSONArray(groups).toString());
+            if (id.equals(selectedGroup())) edit.remove("selectedGroup");
+            if (confirmedMembers != null) {
+                removeBooks(edit, members);
+            } else {
+                for (String book : members) edit.remove("group." + book);
+            }
+            edit.apply();
+        }
+    }
+
+    void removeBooks(Collection<String> bookIds) {
+        synchronized (SHELF_LOCK) {
+            SharedPreferences.Editor edit = prefs.edit();
+            removeBooks(edit, bookIds);
+            edit.apply();
+        }
+    }
+
+    private void removeBooks(SharedPreferences.Editor edit, Collection<String> bookIds) {
+        Set<String> removed = new HashSet<>(bookIds);
+        List<String> retained = ids("books");
+        for (Iterator<String> it = retained.iterator(); it.hasNext();) {
+            String id = it.next();
+            if (!removed.contains(id)) continue;
+            it.remove();
+            for (String prefix : SHELF_RECORD_KEYS) edit.remove(prefix + id);
+        }
+        if (removed.contains(active())) edit.remove("active");
+        // The immutable parsed content and its format are reusable if the user imports it again.
+        edit.putString("books", new JSONArray(retained).toString());
     }
 
     String title(String id) { return prefs.getString("title." + id, "未命名书籍"); }
@@ -67,7 +234,11 @@ final class Library {
 
     boolean isPinned(String id) { return prefs.getBoolean("pinned." + id, false); }
     void setPinned(String id, boolean pinned) {
-        prefs.edit().putBoolean("pinned." + id, pinned).apply();
+        synchronized (SHELF_LOCK) {
+            if (prefs.contains("sections." + id) || ids("books").contains(id)) {
+                prefs.edit().putBoolean("pinned." + id, pinned).apply();
+            }
+        }
     }
 
     String chapterLabel(String id) {
@@ -87,8 +258,11 @@ final class Library {
 
     void savePosition(Book book, int chapter, int offset, float progress) {
         String id = book.id;
-        prefs.edit().putInt("chapter." + id, chapter).putInt("offset." + id, offset)
-                .putString("chapterTitle." + id, book.chapterTitle(chapter))
-                .putFloat("progress." + id, progress).apply();
+        synchronized (SHELF_LOCK) {
+            if (!prefs.contains("sections." + id) && !ids("books").contains(id)) return;
+            prefs.edit().putInt("chapter." + id, chapter).putInt("offset." + id, offset)
+                    .putString("chapterTitle." + id, book.chapterTitle(chapter))
+                    .putFloat("progress." + id, progress).apply();
+        }
     }
 }

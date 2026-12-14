@@ -1,0 +1,23 @@
+<resources>
+    <attr name="sheetCheckInk" format="color" />
+    <style name="JiyueSheetDay" parent="@android:style/Theme.Material.Light.Dialog.NoActionBar">
+        <item name="android:colorAccent">#244D42</item>
+        <item name="sheetCheckInk">#FFFFFF</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowMinWidthMinor">0dp</item>
+        <item name="android:windowMinWidthMajor">0dp</item>
+        <item name="android:windowAnimationStyle">@style/JiyueSheetMotion</item>
+    </style>
+    <style name="JiyueSheetNight" parent="@android:style/Theme.Material.Dialog.NoActionBar">
+        <item name="android:colorAccent">#AFD8C8</item>
+        <item name="sheetCheckInk">#142821</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowMinWidthMinor">0dp</item>
+        <item name="android:windowMinWidthMajor">0dp</item>
+        <item name="android:windowAnimationStyle">@style/JiyueSheetMotion</item>
+    </style>
+    <style name="JiyueSheetMotion">
+        <item name="android:windowEnterAnimation">@anim/sheet_enter</item>
+        <item name="android:windowExitAnimation">@anim/sheet_exit</item>
+    </style>
+</resources>

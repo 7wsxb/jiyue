@@ -5,10 +5,13 @@ import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.os.Build;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -24,6 +27,38 @@ final class Ui {
 
     static int dp(Context context, float value) {
         return Math.round(context.getResources().getDisplayMetrics().density * value);
+    }
+
+    static int accent(ReadingSettings appearance) { return appearance.dark() ? 0xFFAFD8C8 : GREEN; }
+    static int danger(ReadingSettings appearance) { return appearance.dark() ? 0xFFFFB4A9 : 0xFFA43F37; }
+
+    static void feedback(View anchor, ReadingSettings appearance, String message) {
+        if (anchor == null || message == null || message.isEmpty()) return;
+        View content = anchor.getRootView().findViewById(android.R.id.content);
+        if (!(content instanceof FrameLayout)) return;
+        FrameLayout host = (FrameLayout) content;
+        View previous = host.findViewById(R.id.operation_feedback);
+        if (previous != null) host.removeView(previous);
+
+        Context c = host.getContext();
+        TextView note = text(c, message, 15, appearance.dark() ? 0xFF142821 : 0xFFFFFFFF);
+        note.setId(R.id.operation_feedback);
+        note.setGravity(Gravity.CENTER);
+        note.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        note.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        note.setBackground(surface(c, accent(appearance), 14));
+        pad(note, 18, 12);
+        note.setElevation(dp(c, 4));
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        position.setMargins(dp(c, 16), 0, dp(c, 16), dp(c, 20));
+        host.addView(note, position);
+        int timeout = 3500;
+        if (Build.VERSION.SDK_INT >= 29) {
+            AccessibilityManager manager = c.getSystemService(AccessibilityManager.class);
+            if (manager != null) timeout = manager.getRecommendedTimeoutMillis(timeout,
+                    AccessibilityManager.FLAG_CONTENT_TEXT);
+        }
+        note.postDelayed(() -> host.removeView(note), timeout);
     }
 
     static void pad(View view, int x, int y) {

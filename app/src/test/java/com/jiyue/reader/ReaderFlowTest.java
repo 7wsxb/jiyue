@@ -1,6 +1,7 @@
 package com.jiyue.reader;
 
 import android.app.Activity;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -9,11 +10,13 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.AbsListView;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.GridView;
 import android.widget.ListView;
@@ -32,7 +35,9 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowActivity;
+import org.robolectric.shadows.ShadowDialog;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -171,7 +176,7 @@ public class ReaderFlowTest {
         PopupWindow popup = Shadows.shadowOf(activity.getApplication()).getLatestPopupWindow();
         assertTrue(popup.isShowing());
         View window = popup.getContentView().getRootView();
-        assertEquals(expected, pixel(window, window.getWidth() / 2, window.getHeight() / 2));
+        assertEquals(expected, pixel(window, window.getWidth() / 2, Ui.dp(activity, 3)));
         popup.dismiss();
     }
 
@@ -225,6 +230,124 @@ public class ReaderFlowTest {
         click("书架更多");
         chooseMenuItem("切换至列表模式");
         assertShelfOrder(ListView.class, "江南", "山间");
+    }
+
+    @Test public void filteredBatchMovesOnlyVisibleBooksAndGroupDeletionRequiresConfirmation() throws Exception {
+        activity.onBackPressed();
+        click("导入本地书");
+        finishPick("江南.txt", "第一章 春雨\n春雨落在青石上。", "第一章 春雨");
+        String second = library.active();
+        activity.onBackPressed();
+        click("搜索书名或作者");
+        click("本地书架");
+        ((EditText) find(EditText.class::isInstance)).setText("江南");
+        click("批量管理");
+        ActionSheet selection = sheet();
+        assertEquals(Gravity.CENTER, selection.getWindow().getAttributes().gravity);
+        assertEquals(0, selection.getWindow().getAttributes().y);
+        assertEquals(1, selection.getListView().getCount());
+        assertFalse(selection.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled());
+        find(selection.getWindow().getDecorView(), CheckBox.class::isInstance).performClick();
+        pressDialogButton(DialogInterface.BUTTON_POSITIVE);
+        pressDialogButton(DialogInterface.BUTTON_POSITIVE);
+        ActionSheet name = sheet();
+        pressDialogButton(DialogInterface.BUTTON_POSITIVE);
+        assertTrue(name.isShowing());
+        assertNotNull(find(name.getWindow().getDecorView(), v -> v instanceof TextView
+                && "请输入分组名称。".contentEquals(((TextView) v).getText()) && v.isShown()));
+        ((EditText) find(name.getWindow().getDecorView(), EditText.class::isInstance)).setText("小说");
+        pressDialogButton(DialogInterface.BUTTON_POSITIVE);
+        assertEquals("小说", library.groups().get(0).name);
+        assertEquals(Library.UNGROUPED, library.groupOf(id));
+        assertEquals(library.groups().get(0).id, library.groupOf(second));
+
+        click("退出搜索");
+        click("小说");
+        assertShelfOrder(ListView.class, "江南");
+        click("书架更多");
+        chooseMenuItem("分组管理");
+        pickDialogItem("小说");
+        pickDialogItem("删除分组及组内书籍");
+        pressDialogButton(DialogInterface.BUTTON_NEGATIVE);
+        assertShelfOrder(ListView.class, "江南");
+        click("书架更多");
+        chooseMenuItem("分组管理");
+        pickDialogItem("小说");
+        pickDialogItem("删除分组及组内书籍");
+        pressDialogButton(DialogInterface.BUTTON_POSITIVE);
+        assertShelfOrder(ListView.class, "山间");
+        assertTrue(new File(activity.getCacheDir(), "江南.txt").isFile());
+        assertEquals(Library.ALL, library.selectedGroup());
+    }
+
+    @Test public void importingTheSameSourceDocumentTwiceNamesTheExistingSource() throws Exception {
+        activity.onBackPressed();
+        click("书架更多");
+        chooseMenuItem("书源管理");
+        int originalCount = sheet().getListView().getCount();
+        Uri document = Uri.parse("content://com.android.externalstorage.documents/document/primary%3Asource.json");
+        byte[] json = ("{\"name\":\"山岚书库\",\"url\":\"https://shanlan.example/\","
+                + "\"search\":{\"url\":\"/search?q=%s\",\"result\":\".item\",\"bookName\":\"a\"},"
+                + "\"toc\":{\"item\":\"a\"},\"chapter\":{\"content\":\"article\"}}").getBytes(StandardCharsets.UTF_8);
+        Shadows.shadowOf(activity.getContentResolver()).registerInputStreamSupplier(document,
+                () -> new ByteArrayInputStream(json));
+
+        importSourceDocument(document, "导入完成");
+        assertTrue(sheetHasText("已导入 1 个书源。"));
+        pressDialogButton(DialogInterface.BUTTON_POSITIVE);
+        assertEquals(originalCount + 1, sheet().getListView().getCount());
+        NovelSearch.Source first = (NovelSearch.Source) sheet().getListView().getItemAtPosition(originalCount);
+        assertEquals("山岚书库", first.name);
+
+        importSourceDocument(document, "书源重复");
+        assertTrue(sheetHasText("已跳过 1 个重复书源。已有书源：「山岚书库」。"));
+        pressDialogButton(DialogInterface.BUTTON_POSITIVE);
+        assertEquals(originalCount + 1, sheet().getListView().getCount());
+        NovelSearch.Source retained = (NovelSearch.Source) sheet().getListView().getItemAtPosition(originalCount);
+        assertEquals(first.id, retained.id);
+        assertEquals(first.name, retained.name);
+    }
+
+    private void importSourceDocument(Uri document, String expectedTitle) throws Exception {
+        assertTrue(sheetHasText("导入书源"));
+        pressDialogButton(DialogInterface.BUTTON_POSITIVE);
+        pickDialogItem("选择本地文件");
+        ShadowActivity.IntentForResult pick = Shadows.shadowOf(activity).getNextStartedActivityForResult();
+        assertNotNull(pick);
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, pick.intent.getAction());
+        assertTrue(pick.intent.hasCategory(Intent.CATEGORY_OPENABLE));
+        assertEquals("*/*", pick.intent.getType());
+        activity.onActivityResult(pick.requestCode, Activity.RESULT_OK, new Intent().setData(document));
+        await(() -> sheetHasText(expectedTitle));
+    }
+
+    private boolean sheetHasText(String text) {
+        ActionSheet current = sheet();
+        return current != null && current.isShowing() && find(current.getWindow().getDecorView(),
+                v -> v instanceof TextView && text.contentEquals(((TextView) v).getText())) != null;
+    }
+
+    private ActionSheet sheet() {
+        return (ActionSheet) ShadowDialog.getLatestDialog();
+    }
+
+    private void pressDialogButton(int button) {
+        ActionSheet dialog = sheet();
+        assertTrue(dialog.getButton(button).isEnabled());
+        assertTrue(dialog.getButton(button).performClick());
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private void pickDialogItem(String name) {
+        ListView list = sheet().getListView();
+        for (int i = 0; i < list.getCount(); i++) {
+            if (name.equals(list.getItemAtPosition(i))) {
+                assertTrue(list.performItemClick(list.getAdapter().getView(i, null, list), i, i));
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                return;
+            }
+        }
+        fail(name);
     }
 
     @Test public void shelfSearchClearsAndReopensBookAtSavedPosition() throws Exception {
