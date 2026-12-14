@@ -37,6 +37,17 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 public final class ReadingView extends FrameLayout {
+    public static final class VisiblePosition {
+        public final int chapter, offset;
+        public final String sentence;
+
+        VisiblePosition(int chapter, int offset, String sentence) {
+            this.chapter = chapter;
+            this.offset = offset;
+            this.sentence = sentence == null ? "" : sentence;
+        }
+    }
+
     public interface Listener {
         void onPosition(int chapter, int offset);
         void onChapterChanged(int chapter);
@@ -234,6 +245,36 @@ public final class ReadingView extends FrameLayout {
     public int navigationChapter() { return targetChapter; }
 
     public void goToChapter(int chapter) { goToPosition(chapter, 0f); }
+
+    /** Moves the reading view to one exact original-text offset without touching read-aloud state. */
+    public void goToOffset(int chapter, int offset) {
+        if (closed || chapter < 0 || chapter >= book.chapterCount()) return;
+        int target = Math.max(0, offset);
+        if (chapter == displayed && !pendingRead) {
+            anchor = Math.min(target, sectionText.length());
+            atBookEnd = displayed == book.chapterCount() - 1 && anchor == sectionText.length();
+            if (isScrolling()) scroll.show(chapter, sectionText, anchor);
+            else pages.seek(anchor);
+            report();
+        } else {
+            load(chapter, target, -1, 0);
+        }
+    }
+
+    /** Returns the currently visible chapter and first-line offset on the main thread. */
+    public VisiblePosition visiblePosition() {
+        if (closed || displayed < 0 || pendingRead || applying) return null;
+        int offset;
+        if (isScrolling()) {
+            offset = Math.max(0, Math.min(anchor, sectionText.length()));
+        } else {
+            if (!pages.hasLayout()) return null;
+            offset = Math.max(0, Math.min(pages.position(), sectionText.length()));
+        }
+        SpeechSegmenter.Segment segment = SpeechSegmenter.firstAtOrAfter(
+                sectionText, offset, SpeechSegmenter.DEFAULT_MAX_LENGTH);
+        return new VisiblePosition(displayed, offset, segment == null ? "" : segment.text);
+    }
 
     public void goToPosition(int chapter, float fraction) {
         if (closed || chapter < 0 || chapter >= book.chapterCount()) return;

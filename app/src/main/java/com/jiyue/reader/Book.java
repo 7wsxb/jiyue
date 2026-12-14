@@ -4,13 +4,18 @@ import android.content.Context;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
@@ -133,6 +138,19 @@ public final class Book {
     public String readChapter(int index) throws IOException {
         if (index < 0 || index >= chapters.size()) throw new IOException("找不到这一节。");
         return readText(directory, index);
+    }
+
+    /** Opens one published local section for read-aloud without triggering any network path. */
+    public Reader openLocalChapter(int index) throws IOException {
+        if (index < 0 || index >= chapters.size()) throw new IOException("找不到这一节。");
+        File chapter = chapterFile(directory, index);
+        if (!chapter.isFile()) throw new IOException("本机没有这一节。");
+        long length = chapter.length();
+        if (length <= 0 || length > CHUNK_SIZE * 4L) throw new IOException("正文不完整，请重新导入。");
+        CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+        return new BufferedReader(new InputStreamReader(new FileInputStream(chapter), decoder));
     }
 
     private static String readText(File directory, int index) throws IOException {

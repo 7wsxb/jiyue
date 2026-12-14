@@ -25,6 +25,7 @@ final class ReadingMenu extends FrameLayout {
         void onShelf();
         void onDismiss();
         void onContents();
+        void onListen();
         void onNight();
         void onSettings();
         void onStep(int direction);
@@ -47,6 +48,7 @@ final class ReadingMenu extends FrameLayout {
     private final TextView percentage;
     private final LinearLayout preview;
     private final LinearLayout directory;
+    private final LinearLayout listen;
     private final LinearLayout nightMode;
     private final LinearLayout settings;
     private final NumberFormat percentFormat = NumberFormat.getPercentInstance();
@@ -107,11 +109,13 @@ final class ReadingMenu extends FrameLayout {
         tools = Ui.row(context);
         tools.setPadding(dp(8), 0, dp(8), 0);
         directory = actionButton("目录", R.drawable.reader_directory, actions::onContents);
+        listen = actionButton("听书", R.drawable.reader_listen, actions::onListen);
         nightMode = actionButton("夜间", R.drawable.reader_night, actions::onNight);
         settings = actionButton("设置", R.drawable.reader_settings, actions::onSettings);
-        addTool(directory, Gravity.START);
-        addTool(nightMode, Gravity.CENTER_HORIZONTAL);
-        addTool(settings, Gravity.END);
+        addTool(directory);
+        addTool(listen);
+        addTool(nightMode);
+        addTool(settings);
         bottomBar.addView(tools, Ui.MATCH, dp(54));
         LayoutParams bottomPlacement = new LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM);
         bottomPlacement.topMargin = dp(44);
@@ -204,7 +208,7 @@ final class ReadingMenu extends FrameLayout {
         ((TextView) nightMode.getChildAt(1)).setText(night ? "日间" : "夜间");
         ((ImageView) nightMode.getChildAt(0)).setImageResource(night ? R.drawable.reader_day : R.drawable.reader_night);
         nightMode.setContentDescription(night ? "日间模式" : "夜间模式");
-        for (LinearLayout item : new LinearLayout[]{previous, next, directory, nightMode, settings}) {
+        for (LinearLayout item : new LinearLayout[]{previous, next, directory, listen, nightMode, settings}) {
             for (int i = 0; i < item.getChildCount(); i++) {
                 View child = item.getChildAt(i);
                 if (child instanceof TextView) ((TextView) child).setTextColor(secondary);
@@ -241,10 +245,9 @@ final class ReadingMenu extends FrameLayout {
         return item;
     }
 
-    private void addTool(LinearLayout tool, int gravity) {
-        FrameLayout slot = new FrameLayout(getContext());
-        slot.addView(tool, new LayoutParams(dp(80), dp(54), gravity | Gravity.CENTER_VERTICAL));
-        tools.addView(slot, new LinearLayout.LayoutParams(0, dp(54), 1));
+    private void addTool(LinearLayout tool) {
+        tool.setGravity(Gravity.CENTER);
+        tools.addView(tool, new LinearLayout.LayoutParams(0, dp(54), 1));
     }
 
     private ImageView icon(int resId) {
