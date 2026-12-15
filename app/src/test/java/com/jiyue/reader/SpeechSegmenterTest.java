@@ -107,4 +107,21 @@ public class SpeechSegmenterTest {
         assertNull(SpeechSegmenter.firstAtOrAfter("只读", 100, 160));
         assertTrue(scan("   \n\n", 160).isEmpty());
     }
+
+    @Test public void readingTwoShortSegmentsDoesNotScanTheRestOfALongChapter() {
+        CharSequence chapter = new CharSequence() {
+            @Override public int length() { return 1_000_000; }
+            @Override public char charAt(int index) {
+                assertTrue("lookahead exceeded two segments", index <= 72);
+                return '书';
+            }
+            @Override public CharSequence subSequence(int start, int end) {
+                return new String(new char[end - start]).replace('\0', '书');
+            }
+        };
+        SpeechSegmenter.Segment first = SpeechSegmenter.firstAtOrAfter(chapter, 0, 36);
+        SpeechSegmenter.Segment next = SpeechSegmenter.next(chapter, first.end, 36);
+        assertEquals(36, next.start);
+        assertEquals(72, next.end);
+    }
 }

@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.text.TextUtils;
@@ -15,7 +16,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-/** Bottom overlay for starting, controlling and inspecting the read-aloud session. */
+/** Centered overlay for starting, controlling and inspecting the read-aloud session. */
 final class ReadAloudPanel extends FrameLayout {
     interface Actions {
         void dismiss();
@@ -30,6 +31,9 @@ final class ReadAloudPanel extends FrameLayout {
         void installVoice();
         void retryVoice();
         void retry();
+        void selectVoice(ReadingVoice voice);
+        void previewVoice(ReadingVoice voice, Runnable finished);
+        void stopPreview();
     }
 
     private static final String[] SPEED_LABELS = {"0.75×", "1.0×", "1.25×", "1.5×", "2.0×"};
@@ -37,11 +41,14 @@ final class ReadAloudPanel extends FrameLayout {
     private final Actions actions;
     private final String bookId, bookTitle;
     private final LinearLayout card;
+    private final FrameLayout safeArea;
+    private final VoicePicker voicePicker;
 
     ReadAloudPanel(Context context, ReadingSettings appearance, Book book, Actions actions) {
         super(context);
         this.appearance = appearance;
         this.actions = actions;
+        voicePicker = new VoicePicker(context, appearance, actions);
         this.bookId = book.id;
         this.bookTitle = book.title;
         setClickable(true);
@@ -52,6 +59,10 @@ final class ReadAloudPanel extends FrameLayout {
         backdrop.setOnClickListener(v -> actions.dismiss());
         addView(backdrop, new LayoutParams(Ui.MATCH, Ui.MATCH));
 
+        safeArea = new FrameLayout(context);
+        safeArea.setClickable(false);
+        addView(safeArea, new LayoutParams(Ui.MATCH, Ui.MATCH));
+
         BoundedScrollView scroller = new BoundedScrollView(context);
         scroller.setVerticalScrollBarEnabled(false);
         card = Ui.column(context);
@@ -59,10 +70,22 @@ final class ReadAloudPanel extends FrameLayout {
         card.setElevation(dp(6));
         Ui.pad(card, 18, 12);
         scroller.addView(card, Ui.MATCH, Ui.WRAP);
-        FrameLayout.LayoutParams placement = new FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM);
-        placement.setMargins(dp(10), 0, dp(10), dp(10));
-        addView(scroller, placement);
+        FrameLayout.LayoutParams placement = new FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.CENTER);
+        placement.setMargins(dp(10), dp(10), dp(10), dp(10));
+        safeArea.addView(scroller, placement);
 
+    }
+
+    void setSafeInsets(int left, int top, int right, int bottom) {
+        safeArea.setPadding(Math.max(0, left), Math.max(0, top),
+                Math.max(0, right), Math.max(0, bottom));
+    }
+
+    void closeVoicePicker() { voicePicker.close(); }
+
+    @Override protected void onDetachedFromWindow() {
+        closeVoicePicker();
+        super.onDetachedFromWindow();
     }
 
     void render(ReadAloudState state, Library.ListenBookmark bookmark, String bookmarkChapterTitle,
@@ -88,6 +111,18 @@ final class ReadAloudPanel extends FrameLayout {
         closeButton.setContentDescription("收起听书面板");
         header.addView(closeButton, dp(44), dp(44));
         card.addView(header, Ui.MATCH, Ui.WRAP);
+
+        String voice = ReadAloudPreferences.selectedVoice(getContext()).label();
+        Button choose = button("音色　" + voice, 14, fill(), ink, voicePicker::show);
+        choose.setContentDescription("选择音色，当前为" + voice);
+        choose.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        choose.setEllipsize(TextUtils.TruncateAt.END);
+        Ui.pad(choose, 12, 0);
+        Drawable next = getContext().getDrawable(R.drawable.sheet_next).mutate();
+        next.setTint(muted);
+        choose.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, next, null);
+        card.addView(choose, Ui.MATCH, dp(48));
+        Ui.gap(card, 8);
 
         if (otherActive) {
             card.addView(label("正在听《" + state.bookTitle + "》", 13, accentColor()));
@@ -130,7 +165,7 @@ final class ReadAloudPanel extends FrameLayout {
             Ui.gap(card, 6);
             card.addView(message, Ui.MATCH, Ui.WRAP);
             if (state.voiceMissing) {
-                card.addView(label("请在系统中安装中文语音数据，或切换带离线中文音色的语音引擎。",
+                card.addView(label("可点上方「音色」选择内置声音，或为系统引擎安装中文语音数据。",
                         12, muted));
                 Ui.gap(card, 8);
                 LinearLayout voice = Ui.row(getContext());

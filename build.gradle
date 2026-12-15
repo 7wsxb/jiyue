@@ -7,3 +7,5 @@ buildscript {
         classpath 'com.android.tools.build:gradle:8.13.0'
     }
 }
+
+layout.buildDirectory.set(layout.projectDirectory.dir('other/build/root'))

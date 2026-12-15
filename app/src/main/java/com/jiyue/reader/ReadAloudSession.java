@@ -14,6 +14,7 @@ final class ReadAloudSession {
     interface Speech {
         void setSpeed(float speed);
         boolean speak(String text, String utteranceId);
+        default void prepareNext(String text) {}
         void stop();
     }
 
@@ -44,8 +45,7 @@ final class ReadAloudSession {
     private String chapterTitle = "", sentence = "", message = "";
     private boolean voiceMissing;
     private String text = "";
-    private List<SpeechSegmenter.Segment> segments = Collections.emptyList();
-    private int segmentIndex = -1;
+    private SpeechSegmenter.Segment nextSegment;
     private int generation;
     private String utteranceId;
     private int speechCounter;
@@ -91,24 +91,20 @@ final class ReadAloudSession {
         speech.stop();
         phase = ReadAloudState.Phase.PAUSED;
         message = "";
-        if (segmentIndex >= 0 && segmentIndex < segments.size()) {
-            offset = segments.get(segmentIndex).start;
-            sentence = segments.get(segmentIndex).text;
-        }
         publish();
     }
 
     void resume() {
         if (phase != ReadAloudState.Phase.PAUSED || bookId.isEmpty()) return;
         message = "";
-        loadChapter(chapter, currentOffset());
+        loadChapter(chapter, offset);
     }
 
     void retry() {
         if (phase != ReadAloudState.Phase.ERROR || bookId.isEmpty()) return;
         message = "";
         voiceMissing = false;
-        loadChapter(chapter, currentOffset());
+        loadChapter(chapter, offset);
     }
 
     void stop() {
@@ -118,8 +114,8 @@ final class ReadAloudSession {
             return;
         }
         if (phase != ReadAloudState.Phase.FINISHED && phase != ReadAloudState.Phase.IDLE
-                && segmentIndex >= 0 && segmentIndex < segments.size()) {
-            commitBookmark(chapter, segments.get(segmentIndex).start, false);
+                && !sentence.isEmpty()) {
+            commitBookmark(chapter, offset, false);
         }
         ++generation;
         source.cancel();
@@ -136,8 +132,7 @@ final class ReadAloudSession {
         message = "";
         voiceMissing = false;
         text = "";
-        segments = Collections.emptyList();
-        segmentIndex = -1;
+        nextSegment = null;
         phase = ReadAloudState.Phase.IDLE;
         publish();
     }
@@ -174,13 +169,8 @@ final class ReadAloudSession {
         if (id == null || !id.equals(utteranceId)) return;
         if (phase != ReadAloudState.Phase.PLAYING && phase != ReadAloudState.Phase.PREPARING) return;
         utteranceId = null;
-        if (segmentIndex + 1 < segments.size()) {
-            segmentIndex++;
-            SpeechSegmenter.Segment next = segments.get(segmentIndex);
-            offset = next.start;
-            sentence = next.text;
-            commitBookmark(chapter, offset, false);
-            speakCurrent();
+        if (nextSegment != null) {
+            speakCurrent(nextSegment);
         } else {
             nextAfterChapter(chapter, text.length());
         }
@@ -213,8 +203,7 @@ final class ReadAloudSession {
             sentence = "";
             message = "";
             text = "";
-            segments = Collections.emptyList();
-            segmentIndex = -1;
+            nextSegment = null;
             commitBookmark(chapter, 0, false);
             publish();
         } else if (phase == ReadAloudState.Phase.PLAYING || phase == ReadAloudState.Phase.PREPARING
@@ -237,8 +226,7 @@ final class ReadAloudSession {
         message = "";
         voiceMissing = false;
         text = "";
-        segments = Collections.emptyList();
-        segmentIndex = -1;
+        nextSegment = null;
         phase = ReadAloudState.Phase.PREPARING;
         publish();
         source.load(target, new ChapterSource.LoadCallback() {
@@ -256,32 +244,13 @@ final class ReadAloudSession {
 
     private void onChapterLoaded(int loadedChapter, int targetOffset, String content, int token) {
         if (token != generation) return;
-        List<SpeechSegmenter.Segment> found = new ArrayList<>();
-        SpeechSegmenter.scan(content, maxLength, found::add);
-        if (found.isEmpty()) {
-            nextAfterChapter(loadedChapter, content.length());
-            return;
-        }
-        int index = -1;
-        for (int i = 0; i < found.size(); i++) {
-            if (found.get(i).end > targetOffset) {
-                index = i;
-                break;
-            }
-        }
-        if (index < 0) {
+        SpeechSegmenter.Segment first = SpeechSegmenter.firstAtOrAfter(content, targetOffset, maxLength);
+        if (first == null) {
             nextAfterChapter(loadedChapter, content.length());
             return;
         }
         text = content;
-        segments = found;
-        segmentIndex = index;
-        chapter = loadedChapter;
-        chapterTitle = titles.get(loadedChapter);
-        offset = found.get(index).start;
-        sentence = found.get(index).text;
-        commitBookmark(chapter, offset, false);
-        speakCurrent();
+        speakCurrent(first);
     }
 
     private void onChapterFailed(int failedChapter, String reason) {
@@ -318,8 +287,7 @@ final class ReadAloudSession {
         offset = Math.max(0, contentLength);
         sentence = "";
         text = "";
-        segments = Collections.emptyList();
-        segmentIndex = -1;
+        nextSegment = null;
         message = "";
         voiceMissing = false;
         phase = ReadAloudState.Phase.FINISHED;
@@ -327,9 +295,9 @@ final class ReadAloudSession {
         publish();
     }
 
-    private void speakCurrent() {
-        if (segmentIndex < 0 || segmentIndex >= segments.size()) return;
-        SpeechSegmenter.Segment segment = segments.get(segmentIndex);
+    private void speakCurrent(SpeechSegmenter.Segment segment) {
+        nextSegment = SpeechSegmenter.next(text, segment.end, maxLength);
+        commitBookmark(chapter, segment.start, false);
         offset = segment.start;
         sentence = segment.text;
         chapterTitle = titles.get(chapter);
@@ -342,6 +310,8 @@ final class ReadAloudSession {
         if (!speech.speak(segment.text, id) && id.equals(utteranceId)) {
             utteranceId = null;
             failInternal("语音引擎未能开始朗读，请重试。", false);
+        } else if (id.equals(utteranceId) && nextSegment != null) {
+            speech.prepareNext(nextSegment.text);
         }
     }
 
@@ -356,19 +326,12 @@ final class ReadAloudSession {
         publish();
     }
 
-    private int currentOffset() {
-        if (segmentIndex >= 0 && segmentIndex < segments.size()) {
-            return segments.get(segmentIndex).start;
-        }
-        return offset;
-    }
-
     private void commitBookmark(int targetChapter, int targetOffset, boolean finished) {
         if (!bookId.isEmpty()) listener.onBookmark(bookId, targetChapter, targetOffset, finished);
     }
 
     private void publish() {
         listener.onState(new ReadAloudState(phase, bookId, bookTitle, chapterTitle, sentence, message,
-                chapter, chapterCount, offset, speed, voiceMissing));
+                chapter, chapterCount, offset, speed, voiceMissing, text.length()));
     }
 }

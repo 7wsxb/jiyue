@@ -2,7 +2,10 @@ package com.jiyue.reader;
 
 import android.app.Activity;
 import android.content.DialogInterface;
+import android.content.SharedPreferences;
 import android.os.Looper;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -56,8 +59,10 @@ public class ShelfOnlineTest {
 
     @Test public void submitGroupsEditionsAndDownloadsChosenSource() {
         List<NovelSearch.Source> sources = NovelSearch.loadSources(activity);
-        NovelSearch.Hit a = new NovelSearch.Hit(sources.get(0), "三国演义", "罗贯中", sources.get(0).baseUrl + "1/", "第一回");
-        NovelSearch.Hit b = new NovelSearch.Hit(sources.get(1), "三国演义", "罗贯中", sources.get(1).baseUrl + "2/", "第二回");
+        NovelSearch.Hit a = new NovelSearch.Hit(sources.get(0), "三国演义", "罗贯中",
+                sources.get(0).baseUrl + "1/", "第一回", "第一版简介");
+        NovelSearch.Hit b = new NovelSearch.Hit(sources.get(1), "三国演义", "罗贯中",
+                sources.get(1).baseUrl + "2/", "第二回", "第二版简介");
         EditText input = (EditText) find(shelf, EditText.class::isInstance);
         input.setText(" 罗贯中 ");
         assertNull(requested);
@@ -72,8 +77,11 @@ public class ShelfOnlineTest {
         assertEquals(2, results.getCount());
         results.performItemClick(results.getAdapter().getView(0, null, results), 0, 0);
         ActionSheet details = latestSheet();
-        RadioGroup editions = (RadioGroup) find(details.getWindow().getDecorView(), RadioGroup.class::isInstance);
+        View panel = details.getWindow().getDecorView();
+        assertNotNull(find(panel, v -> v instanceof TextView && "第一版简介".contentEquals(((TextView) v).getText())));
+        RadioGroup editions = (RadioGroup) find(panel, RadioGroup.class::isInstance);
         editions.check(editions.getChildAt(1).getId());
+        assertNotNull(find(panel, v -> v instanceof TextView && "第二版简介".contentEquals(((TextView) v).getText())));
         details.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
         shadowOf(Looper.getMainLooper()).idle();
         assertSame(b, download);
@@ -112,10 +120,48 @@ public class ShelfOnlineTest {
         assertEquals(original.defaultUrl, NovelSearch.loadSources(activity).get(0).baseUrl);
     }
 
+    @Test @Config(qualifiers = "w320dp") public void resultRowShowsAvailableMetadataAndClearsRecycledFields() {
+        List<NovelSearch.Source> sources = NovelSearch.loadSources(activity);
+        NovelSearch.Source a = sources.get(0).withBaseUrl("https://127.0.0.1:1/", true), b = sources.get(1);
+        NovelSearch.Report report = new NovelSearch.Report();
+        report.hits.add(new NovelSearch.Hit(a, "星桥", "林舟", a.baseUrl + "1/", ""));
+        report.hits.add(new NovelSearch.Hit(b, "星桥", "林舟", b.baseUrl + "2/", "",
+                "群星之间的旅程。", "奇幻", "连载中", "", "32万字"));
+        report.hits.add(new NovelSearch.Hit(a, "星图", "甲", a.baseUrl + "3/", "", "", "", "完结", ""));
+        report.hits.add(new NovelSearch.Hit(a, "星河", "", a.baseUrl + "4/", "", "", "仙侠", "", ""));
+        report.hits.add(new NovelSearch.Hit(a, "星海", "", a.baseUrl + "5/", ""));
+        ((EditText) find(shelf, EditText.class::isInstance)).setText("星");
+        click(shelf, "搜索");
+        shelf.showOnlineResults("星", report, "找到 5 条结果");
+        ListView list = (ListView) find(shelf, ListView.class::isInstance);
+        View row = list.getAdapter().getView(0, null, list);
+        View cover = find(row, ShelfCover.class::isInstance);
+        assertEquals(Ui.dp(activity, 66), cover.getLayoutParams().width);
+        assertEquals(Ui.dp(activity, 88), cover.getLayoutParams().height);
+        TextView byline = (TextView) find(row, v -> v instanceof TextView
+                && ((TextView) v).getText().toString().contains("林舟"));
+        TextView intro = (TextView) find(row, v -> v instanceof TextView
+                && "群星之间的旅程。".contentEquals(((TextView) v).getText()));
+        assertEquals("林舟 · 奇幻 · 连载中 · 32万字", byline.getText().toString());
+        assertEquals(2, intro.getMaxLines());
+        Spanned highlighted = (Spanned) intro.getText();
+        ForegroundColorSpan[] spans = highlighted.getSpans(0, highlighted.length(), ForegroundColorSpan.class);
+        assertEquals(1, spans.length);
+        assertEquals(1, highlighted.getSpanStart(spans[0]));
+        assertEquals(2, highlighted.getSpanEnd(spans[0]));
+        list.getAdapter().getView(1, row, list);
+        assertEquals("甲 · 完结", byline.getText().toString());
+        assertEquals(View.GONE, intro.getVisibility());
+        list.getAdapter().getView(2, row, list);
+        assertEquals("仙侠", byline.getText().toString());
+        list.getAdapter().getView(3, row, list);
+        assertEquals(View.GONE, byline.getVisibility());
+    }
+
     @Test @Config(qualifiers = "w320dp") public void sourceProgressFollowsBooksAndStaysExpandedDuringUpdates() {
         List<NovelSearch.Source> sources = NovelSearch.loadSources(activity);
         NovelSearch.Source first = sources.get(0), second = sources.get(1), third = sources.get(2);
-        NovelSearch.Hit hit = new NovelSearch.Hit(first, "三国演义", "罗贯中", first.baseUrl + "1/", "");
+        NovelSearch.Hit hit = new NovelSearch.Hit(first, "三国演义", "罗贯中", first.baseUrl + "1/", "", "群雄逐鹿。");
         EditText input = (EditText) find(shelf, EditText.class::isInstance);
         input.setText("三国");
         click(shelf, "搜索");
@@ -164,7 +210,13 @@ public class ShelfOnlineTest {
     }
 
     @Test public void quickDeleteTargetsItsOwnRowAndClearsSearchOnlyOnConfirmation() {
-        List<NovelSearch.Source> original = NovelSearch.loadSources(activity);
+        List<NovelSearch.Source> bundled = NovelSearch.loadSources(activity);
+        List<NovelSearch.Source> original = bundled.subList(0, 2);
+        SharedPreferences.Editor fixture = activity.getSharedPreferences("novel-sources", Activity.MODE_PRIVATE).edit();
+        for (NovelSearch.Source source : bundled.subList(2, bundled.size())) {
+            fixture.putBoolean(source.id + ".deleted", true);
+        }
+        fixture.apply();
         NovelSearch.Source target = original.get(1);
         ((EditText) find(shelf, EditText.class::isInstance)).setText("三国");
         click(shelf, "搜索");
@@ -187,10 +239,8 @@ public class ShelfOnlineTest {
         assertEquals(remaining.size(), sourceList(latestSheet()).getCount());
         assertEquals(1, cancelled);
 
-        for (NovelSearch.Source source : remaining) {
-            clickRowDelete(latestSheet(), 0, source);
-            press(latestSheet(), DialogInterface.BUTTON_POSITIVE);
-        }
+        clickRowDelete(latestSheet(), 0, remaining.get(0));
+        press(latestSheet(), DialogInterface.BUTTON_POSITIVE);
         assertTrue(NovelSearch.loadSources(activity).isEmpty());
         assertNotNull(find(latestSheet().getWindow().getDecorView(), v -> v instanceof TextView
                 && "暂无书源".contentEquals(((TextView) v).getText())));

@@ -105,6 +105,8 @@ public class ReadAloudSessionTest {
 
         session.onSentenceStart(speech.lastId());
         assertEquals(ReadAloudState.Phase.PLAYING, recorder.last().phase);
+        assertEquals(source.chapters.get(0).length(), recorder.last().textLength);
+        assertEquals(recorder.last().textLength, recorder.last().withSpeed(1.5f).textLength);
         session.onSentenceDone(speech.lastId());
         assertEquals("第三句。", speech.texts.get(1));
         assertEquals(9, recorder.lastBookmark().offset);
@@ -114,6 +116,7 @@ public class ReadAloudSessionTest {
         assertEquals(1, recorder.lastBookmark().chapter);
         assertEquals(0, recorder.lastBookmark().offset);
         session.onSentenceStart(speech.lastId());
+        assertEquals(source.chapters.get(1).length(), recorder.last().textLength);
         session.onSentenceDone(speech.lastId());
         assertEquals(ReadAloudState.Phase.FINISHED, recorder.last().phase);
         assertTrue(recorder.lastBookmark().finished);

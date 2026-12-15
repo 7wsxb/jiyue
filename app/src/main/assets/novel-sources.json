@@ -8,6 +8,7 @@
       "data": "{searchkey: %s, searchtype: all}",
       "result": "#sitembox > dl",
       "bookName": "dd > h3 > a",
+      "intro": ".book_des",
       "author": "dd:nth-child(3) > span:nth-child(1)",
       "category": "dd:nth-child(3) > span:nth-child(3)",
       "latestChapter": "dd:nth-child(5) > a",
@@ -99,5 +100,2184 @@
     },
     "id": "so-5",
     "enabled": false
+  },
+  {
+    "name": "趣书网（www.q2zw.com）",
+    "url": "https://www.q2zw.com/",
+    "search": {
+      "url": "https://www.q2zw.com/search/",
+      "method": "post",
+      "data": "{\"searchkey\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "div.section > div.book-list > div.bl-item > div.bl-info",
+      "bookName": "h3 > a",
+      "author": "div.bl-meta > a"
+    },
+    "toc": {
+      "item": ".chapter-all > a",
+      "nextPage": "#indexselect > option[value]"
+    },
+    "chapter": {
+      "content": "#readerContent",
+      "filterTxt": "请勿开启浏览器阅读模式，(?:否则|可能)将导致章节内容缺失及无法阅读下一章[。.]。?",
+      "nextPage": "nav.reader-nav a:matchesOwn(^下一页$)"
+    },
+    "enabled": true,
+    "id": "import-bffaea77-5306-33dc-bdf5-3c1abc05e96b"
+  },
+  {
+    "name": "篱笆好文（www.libahao22.com）",
+    "url": "https://www.libahao22.com/",
+    "search": {
+      "url": "https://www.libahao22.com/search/",
+      "method": "post",
+      "data": "{\"searchkey\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "div.section > div.book-list > div.bl-item > div.bl-info",
+      "bookName": "h3 > a",
+      "author": "div.bl-meta > a"
+    },
+    "toc": {
+      "item": ".chapter-all > a",
+      "nextPage": "#indexselect > option[value]"
+    },
+    "chapter": {
+      "content": "#readerContent",
+      "filterTxt": "请勿开启浏览器阅读模式，(?:否则|可能)将导致章节内容缺失及无法阅读下一章[。.]。?",
+      "nextPage": "nav.reader-nav a:matchesOwn(^下一页$)"
+    },
+    "enabled": true,
+    "id": "import-fcc5c45b-d4bd-301d-a920-05c7ed378240"
+  },
+  {
+    "name": "三五文学（www.35wx.info）",
+    "url": "https://www.35wx.info/",
+    "search": {
+      "url": "/modules/article/search.php",
+      "method": "post",
+      "data": "{\"searchkey\": \"%s\", \"type\": \"articlename\", \"submit\": \"\"}",
+      "result": "a[href]",
+      "bookName": "a[href]"
+    },
+    "toc": {
+      "item": "a[href]:matchesOwn(^(?:第.{1,13}[章回節节]|[0-9]{1,4}[、.．、：:]))"
+    },
+    "chapter": {
+      "content": "#ccc"
+    },
+    "enabled": true,
+    "id": "import-183da08a-fa28-3096-8301-5ea5139e2ca6"
+  },
+  {
+    "name": "十八书库（www.18shuku.com）",
+    "url": "https://www.18shuku.com/",
+    "search": {
+      "url": "/modules/article/search.php",
+      "method": "post",
+      "data": "{\"searchkey\": \"%s\"}",
+      "result": ".bookinfo",
+      "bookName": ".bookname",
+      "bookUrl": ".bookinfo a",
+      "author": ".author"
+    },
+    "toc": {
+      "item": "#list-chapterAll a",
+      "nextPage": "a:containsOwn(下一页), h2 a"
+    },
+    "chapter": {
+      "content": ".readcontent",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": true,
+    "id": "import-59cf6441-54b0-3706-b5b1-53a91c0324ad"
+  },
+  {
+    "name": "新笔趣阁（www.xbqg87.com）",
+    "url": "https://www.xbqg87.com/",
+    "search": {
+      "url": "https://www.xbqg87.com/search/",
+      "method": "get",
+      "data": "{\"s\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "#sitembox > dl",
+      "bookName": "dd:nth-of-type(1) > h3 > a",
+      "author": "dd.book_other > span:nth-of-type(1)"
+    },
+    "toc": {
+      "item": "#readerlists > ul > li > a"
+    },
+    "chapter": {
+      "content": "#content"
+    },
+    "enabled": true,
+    "id": "import-3b15cda3-80bb-31b1-abad-b3c378db7442"
+  },
+  {
+    "name": "笔趣阁132（www.biquges123.com）",
+    "url": "https://www.biquges123.com/",
+    "search": {
+      "url": "/search?keyword=%s&page=1",
+      "method": "get",
+      "result": ".hot_4 li",
+      "bookName": ".hot_name",
+      "bookUrl": ".hot_4_item a",
+      "author": ".author"
+    },
+    "toc": {
+      "item": ".list li a"
+    },
+    "chapter": {
+      "content": ".article",
+      "nextPage": ".text_btn a:nth-of-type(3)"
+    },
+    "enabled": true,
+    "id": "import-c169bfdb-643b-3ef5-a56c-c833f57e00c8"
+  },
+  {
+    "name": "www.21xsw.com",
+    "url": "https://www.21xsw.com/",
+    "search": {
+      "url": "https://www.21xsw.com/s.php",
+      "method": "get",
+      "data": "{\"q\":\"%s\",\"ie\":\"gbk\"}",
+      "charset": "UTF-8",
+      "result": "div.type_show > div.bookbox > div.p10 > div.bookinfo",
+      "bookName": "h4.bookname > a",
+      "author": "div.author"
+    },
+    "toc": {
+      "item": "dd > a"
+    },
+    "chapter": {
+      "content": "#content"
+    },
+    "enabled": true,
+    "id": "import-89574384-bff8-3a4c-a0a4-c7564b632fbb"
+  },
+  {
+    "name": "36文学网（www.36wxw.com）",
+    "url": "https://www.36wxw.com/",
+    "search": {
+      "url": "https://www.36wxw.com/s.php",
+      "method": "get",
+      "data": "{\"q\":\"%s\",\"ie\":\"gbk\"}",
+      "charset": "UTF-8",
+      "result": "div.type_show > div.bookbox > div.p10 > div.bookinfo",
+      "bookName": "h4.bookname > a",
+      "author": "div.author"
+    },
+    "toc": {
+      "item": "dd > a"
+    },
+    "chapter": {
+      "content": "#content"
+    },
+    "enabled": true,
+    "id": "import-75a094db-458e-3b19-a3bf-e52e4719f26f"
+  },
+  {
+    "name": "笔趣阁168（www.tpyyc.com）",
+    "url": "https://www.tpyyc.com/",
+    "search": {
+      "url": "https://www.tpyyc.com/search/",
+      "method": "get",
+      "data": "{\"searchkey\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "#search-main > div.tpyyc > ul > li.tpyyc",
+      "bookName": "span.s2 > a",
+      "author": "span.s4"
+    },
+    "toc": {
+      "item": "dd > a"
+    },
+    "chapter": {
+      "content": "#article"
+    },
+    "enabled": true,
+    "id": "import-9756e55a-8f02-3e85-a999-d5ec127d1da3"
+  },
+  {
+    "name": "笔趣阁149（www.bqquge.org）",
+    "url": "https://www.bqquge.org/",
+    "search": {
+      "url": "/so/%s",
+      "method": "get",
+      "result": ".item",
+      "bookName": ".itemtxt h3 a",
+      "bookUrl": ".itemtxt h3 a",
+      "author": ".itemtxt p a"
+    },
+    "toc": {
+      "item": "#list li a"
+    },
+    "chapter": {
+      "content": ".con",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": true,
+    "id": "import-90170975-d3fb-3111-8c98-133fdbbba62d"
+  },
+  {
+    "name": "错层小说（www.cuoceng.org）",
+    "url": "https://www.cuoceng.org/",
+    "search": {
+      "url": "/book/so/%s.html",
+      "method": "get",
+      "result": "div.content > div.bookbox > div.p10 > div.bookinfo",
+      "bookName": "h2.bookname > a",
+      "author": "div.author"
+    },
+    "book": {
+      "url": "https://www.cuoceng.org/\\Qbook/\\E([\\w-]+)\\Q.html\\E"
+    },
+    "toc": {
+      "url": "https://www.cuoceng.org/book/chapter/%s.html",
+      "item": "dd > a"
+    },
+    "chapter": {
+      "content": "#content"
+    },
+    "enabled": true,
+    "id": "import-cf291787-1d3d-34f9-9f03-1f229da588a7"
+  },
+  {
+    "name": "圣武书屋（www.sswsk.com）",
+    "url": "https://www.sswsk.com/",
+    "search": {
+      "url": "/plus/search.php?q=%s",
+      "method": "get",
+      "result": "table tbody tr",
+      "bookName": "a",
+      "bookUrl": "a",
+      "author": "td:nth-of-type(2)"
+    },
+    "toc": {
+      "item": ".row .col-md-6 a"
+    },
+    "chapter": {
+      "content": "#cont-body",
+      "nextPage": ".col-md-6.text-center a:nth-of-type(3)"
+    },
+    "enabled": true,
+    "id": "import-ec8cec1e-8fe9-3e29-b053-dc1d4d459ca9"
+  },
+  {
+    "name": "看书（www.uukan.org）",
+    "url": "https://www.uukan.org/",
+    "search": {
+      "url": "/search/%s.html",
+      "method": "get",
+      "result": "div.content > div.bookbox > div.p10 > div.bookinfo",
+      "bookName": "h2.bookname > a",
+      "author": "div.author"
+    },
+    "book": {
+      "url": "https://www.uukan.org/\\Qbook/\\E([\\w-]+)\\Q.html\\E"
+    },
+    "toc": {
+      "url": "https://www.uukan.org/chapter/%s.html",
+      "item": "dd > a"
+    },
+    "chapter": {
+      "content": "#content"
+    },
+    "enabled": true,
+    "id": "import-99230d93-b269-3d60-9b7e-a5733285ebcf"
+  },
+  {
+    "name": "无极小说5（www.wujis.net）",
+    "url": "https://www.wujis.net/",
+    "search": {
+      "url": "https://www.wujis.net/soso8a600.html",
+      "method": "get",
+      "data": "{\"searchkey\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "div.hotcontent > div.l > div.item > dl",
+      "bookName": "dt > a",
+      "author": "div.btm > a"
+    },
+    "toc": {
+      "item": "dl > a.hc"
+    },
+    "chapter": {
+      "content": "#chaptercontent"
+    },
+    "enabled": true,
+    "id": "import-1c97efce-f8d2-3079-988e-d3d09ee64940"
+  },
+  {
+    "name": "思兔阅读（www.sto66.com）",
+    "url": "https://www.sto66.com/",
+    "search": {
+      "url": "/search/%s.html",
+      "method": "get",
+      "result": "div.content > div.bookbox > div.p10 > div.bookinfo",
+      "bookName": "h2.bookname > a",
+      "author": "div.author"
+    },
+    "book": {
+      "url": "https://www.sto66.com/\\Qbook/\\E([\\w-]+)\\Q.html\\E"
+    },
+    "toc": {
+      "url": "https://www.sto66.com/chapter/%s.html",
+      "item": "dd > a"
+    },
+    "chapter": {
+      "content": "#content"
+    },
+    "enabled": true,
+    "id": "import-2590515d-0e27-3555-8a61-cf4f7c3352d7"
+  },
+  {
+    "name": "斗破小说网[自写]（www.doupoall.com）",
+    "url": "https://www.doupoall.com/",
+    "search": {
+      "url": "https://www.doupoall.com/e/search/index.php",
+      "method": "post",
+      "data": "{\"keyboard\":\"%s\",\"tbname\":\"bookname\",\"show\":\"title,writer\",\"tempid\":\"1\"}",
+      "charset": "UTF-8",
+      "result": "div.panel-body > div.row > div.col-sm-6 > div.caption",
+      "bookName": "h4.name > a",
+      "author": "div.author"
+    },
+    "toc": {
+      "item": "li.line2 > a"
+    },
+    "chapter": {
+      "content": "#chaptercontent"
+    },
+    "enabled": true,
+    "id": "import-c3397334-9f21-316f-a71d-4f4bfc65b892"
+  },
+  {
+    "name": "夜伴书屋3（www.yybsw.com）",
+    "url": "https://www.yybsw.com/",
+    "search": {
+      "url": "/plus/search.php?q=%s",
+      "method": "get",
+      "result": "tbody tr",
+      "bookName": "a",
+      "bookUrl": "a",
+      "author": "td:nth-of-type(2)"
+    },
+    "toc": {
+      "item": "#all-chapter a"
+    },
+    "chapter": {
+      "content": "#cont-body",
+      "nextPage": ".fa-arrow-circle-right"
+    },
+    "enabled": true,
+    "id": "import-b7813a85-c556-3669-9197-5492490aa083"
+  },
+  {
+    "name": "新笔趣阁（m.dushuwo.net）",
+    "url": "https://m.dushuwo.net/",
+    "search": {
+      "url": "https://m.dushuwo.net/search.php",
+      "method": "post",
+      "data": "{\"s\":\"%s\",\"type\":\"articlename\"}",
+      "charset": "GBK",
+      "result": "body > div.main > div.searchresult > p.sone",
+      "bookName": "a",
+      "author": "span.author > a"
+    },
+    "toc": {
+      "item": "div.list_xm > ul > li > a"
+    },
+    "chapter": {
+      "content": "div.content_novel"
+    },
+    "enabled": true,
+    "id": "import-96708d9a-2416-3f07-99e9-0980b7abec36"
+  },
+  {
+    "name": "www.canghaishuge.com",
+    "url": "https://www.canghaishuge.com/",
+    "search": {
+      "url": "https://www.canghaishuge.com/search.html",
+      "method": "get",
+      "data": "{\"q\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "section.con > div.shiguang-search-list > article.shiguang-search-book > div.info",
+      "bookName": "h3 > a",
+      "author": "div.meta > span:nth-of-type(1)"
+    },
+    "toc": {
+      "item": "div.list > ul > li > a"
+    },
+    "chapter": {
+      "content": "div.shiguang-reader-content"
+    },
+    "enabled": true,
+    "id": "import-d018d811-8ac3-3702-b5ed-da2cf4c9c89b"
+  },
+  {
+    "name": "爱看小说4（m.aikanxs.cc）",
+    "url": "https://m.aikanxs.cc/",
+    "search": {
+      "url": "https://m.aikanxs.cc/s11.php",
+      "method": "post",
+      "data": "{\"s\":\"%s\",\"type\":\"articlename\"}",
+      "charset": "GBK",
+      "result": "body > div.cover > p.line",
+      "bookName": "a.blue",
+      "author": "a:nth-of-type(3)"
+    },
+    "book": {
+      "url": "https://m.aikanxs.cc/\\Qwapbook/\\E([0-9]+)\\Q/\\E"
+    },
+    "toc": {
+      "url": "https://m.aikanxs.cc/wapbook%s/",
+      "item": "ul.chapter > li > a",
+      "nextPage": "a:matches(^\\s*\\Q下一页\\E\\s*$)"
+    },
+    "chapter": {
+      "content": "#nr1"
+    },
+    "enabled": true,
+    "id": "import-abc10fc2-4fd5-3155-b951-dbb1217fada2"
+  },
+  {
+    "name": "手机小说5（m.shoujixsw.com）",
+    "url": "https://m.shoujixsw.com/",
+    "search": {
+      "url": "https://m.shoujixsw.com/search/",
+      "method": "post",
+      "data": "{\"searchkey\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "body > div.read_book > div.bookbox > div.bookinfo",
+      "bookName": "h4.bookname > i.iTit > a",
+      "author": "div.author"
+    },
+    "toc": {
+      "item": "div.directoryArea > p > a"
+    },
+    "chapter": {
+      "content": "#chaptercontent"
+    },
+    "enabled": true,
+    "id": "import-e313295c-2efe-3ed0-b3b9-f52fce494b11"
+  },
+  {
+    "name": "伍九文学（wap.59wt.com）",
+    "url": "https://wap.59wt.com/",
+    "search": {
+      "url": "https://wap.59wt.com/s.php",
+      "method": "post",
+      "data": "{\"s\":\"%s\",\"type\":\"articlename\"}",
+      "charset": "GBK",
+      "result": "body > div.main > div.searchresult > p.sone",
+      "bookName": "a",
+      "author": "span.author > a"
+    },
+    "toc": {
+      "item": "div.list_xm > ul > li > a, ul.chapters > li > a",
+      "nextPage": "a:matches(^\\s*\\Q章节目录\\E\\s*$), a:matches(^\\s*\\Q下一页\\E\\s*$)"
+    },
+    "chapter": {
+      "content": "div.content_novel"
+    },
+    "enabled": true,
+    "id": "import-186ff688-8aa9-34a4-a7b3-b4fd970781ca"
+  },
+  {
+    "name": "夜寒书库2（www.yehanshuku.com）",
+    "url": "https://www.yehanshuku.com/",
+    "search": {
+      "url": "https://www.yehanshuku.com/search8a.html",
+      "method": "get",
+      "data": "{\"searchkey\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "#hotcontent > div.l > div.item > dl",
+      "bookName": "dt > a",
+      "author": "div.btm > a"
+    },
+    "toc": {
+      "item": "dl > a"
+    },
+    "chapter": {
+      "content": "#booktxt"
+    },
+    "enabled": true,
+    "id": "import-72b993c6-a5fe-34bc-ab69-e8d690896202"
+  },
+  {
+    "name": "大白小说（www.dabaipc.com）",
+    "url": "https://www.dabaipc.com/",
+    "search": {
+      "url": "https://www.dabaipc.com/search8a.html",
+      "method": "get",
+      "data": "{\"searchkey\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "#hotcontent > div.l > div.item > dl",
+      "bookName": "dt > a",
+      "author": "div.btm > a"
+    },
+    "toc": {
+      "item": "dl > a"
+    },
+    "chapter": {
+      "content": "#booktxt"
+    },
+    "enabled": true,
+    "id": "import-464e26c7-6a58-3146-b5ea-d2e754dfc671"
+  },
+  {
+    "name": "笔趣阁102（wap.bequw.com）",
+    "url": "https://wap.bequw.com/",
+    "search": {
+      "url": "https://wap.bequw.com/SearchBook.php",
+      "method": "get",
+      "data": "{\"keyword\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "div.tabArea > div.slide-con > div.slide-item > div.hot_sale",
+      "bookName": "a",
+      "author": "p.author > a:nth-of-type(2)"
+    },
+    "toc": {
+      "item": "#chapterlist > p > a",
+      "nextPage": "a:matches(^\\s*\\Q章节列表\\E\\s*$)"
+    },
+    "chapter": {
+      "content": "#chaptercontent"
+    },
+    "enabled": true,
+    "id": "import-1a1c9c3a-faef-3d18-bc10-e8167aa31bb2"
+  },
+  {
+    "name": "新吾爱文学网（www.555d.org）",
+    "url": "https://www.555d.org/",
+    "search": {
+      "url": "https://www.555d.org/search/",
+      "method": "get",
+      "data": "{\"s\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "body > main.tw-wrap > article.tw-list-row > div.tw-list-main",
+      "bookName": "h3 > a"
+    },
+    "toc": {
+      "item": "ul.tw-chapter-list > li > a"
+    },
+    "chapter": {
+      "content": "#content"
+    },
+    "enabled": true,
+    "id": "import-c277a4d0-1080-3f66-b7bd-e2d0050329f2"
+  },
+  {
+    "name": "全本小说15（m.qbxs.net）",
+    "url": "https://m.qbxs.net/",
+    "search": {
+      "url": "https://m.qbxs.net/search/",
+      "method": "post",
+      "data": "{\"searchkey\":\"%s\",\"type\":\"articlename\"}",
+      "charset": "UTF-8",
+      "result": "div.main > div.branch_menu > div.article > div.content",
+      "bookName": "h6 > a",
+      "author": "p.author > a"
+    },
+    "book": {
+      "url": "https://m.qbxs.net/\\Qbook/\\E([0-9]+)\\Q/\\E"
+    },
+    "toc": {
+      "url": "https://m.qbxs.net/index/%s/",
+      "item": "ul.chapters > li > a",
+      "nextPage": "#indexselect > option:matchesOwn(^[0-9]+\\s*[-－~～至]\\s*[0-9]+(?:章|节|節|回)$)"
+    },
+    "chapter": {
+      "content": "div.articlecontent"
+    },
+    "enabled": true,
+    "id": "import-36258ea2-a580-309f-a5fb-995ae7ef05fd"
+  },
+  {
+    "name": "桃桃书（m.ttshu12.com）",
+    "url": "https://m.ttshu12.com/",
+    "search": {
+      "url": "/home/search",
+      "method": "post",
+      "data": "{\"action\": \"search\", \"q\": \"%s\"}",
+      "result": "a[href]",
+      "bookName": "a[href]"
+    },
+    "toc": {
+      "item": "a[href]:matchesOwn(^(?:第.{1,13}[章回節节]|[0-9]{1,4}[、.．、：:]))",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "chapter": {
+      "content": "#BookText"
+    },
+    "enabled": true,
+    "id": "import-2c2b1540-b395-31c1-8f7d-bb049a1ed591"
+  },
+  {
+    "name": "开心文学1（www.kxdu.net）",
+    "url": "https://www.kxdu.net/",
+    "search": {
+      "url": "/search/%s.html",
+      "method": "get",
+      "result": ".grid tr:nth-of-type(n+2)",
+      "bookName": "a",
+      "bookUrl": "a",
+      "author": "a:nth-of-type(3)"
+    },
+    "toc": {
+      "item": ".chapterNum li a"
+    },
+    "chapter": {
+      "content": ".mainContenr p"
+    },
+    "enabled": true,
+    "id": "import-628ce7c7-9a55-3409-8661-c0f1c167a827"
+  },
+  {
+    "name": "www.51shucheng.net",
+    "url": "https://www.51shucheng.net/",
+    "search": {
+      "url": "https://www.51shucheng.net/search",
+      "method": "get",
+      "data": "{\"q\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "section > ol.book-search-results > li > article.search-book",
+      "bookName": "h3 > a",
+      "author": "p.search-book-author > a"
+    },
+    "toc": {
+      "item": "#toc-list > li > a"
+    },
+    "chapter": {
+      "content": "#neirong"
+    },
+    "enabled": true,
+    "id": "import-decad0b9-f1cf-3a31-8043-254a1b7c45ca"
+  },
+  {
+    "name": "笔趣阁136（www.biquluo.la）",
+    "url": "https://www.biquluo.la/",
+    "search": {
+      "url": "/search.html?name=%s",
+      "method": "get",
+      "result": ".novelslist2 li",
+      "bookName": ".s2 a",
+      "bookUrl": ".s2 a",
+      "author": ".s4"
+    },
+    "toc": {
+      "item": "#list dd a"
+    },
+    "chapter": {
+      "content": "#content",
+      "filterTxt": "一秒记住.*无弹窗免费阅读！|笔趣阁.*最新章节！|一秒记住【笔趣阁　】|手机用户请浏.*阅读体验。|天才一秒记住本.*无广告！|章节错误.*请耐心等待。"
+    },
+    "enabled": true,
+    "id": "import-247deacf-edf1-3d80-aee0-aa47b603ff9e"
+  },
+  {
+    "name": "稻草人书3（www.iidcr.com）",
+    "url": "https://www.iidcr.com/",
+    "search": {
+      "url": "/plus/search.php?q=%s",
+      "method": "get",
+      "result": "a[href]",
+      "bookName": "a[href]"
+    },
+    "toc": {
+      "item": "a[href]:matchesOwn(^(?:第.{1,13}[章回節节]|[0-9]{1,4}[、.．、：:]))"
+    },
+    "chapter": {
+      "content": "#content, #chaptercontent, #chapterContent, #nr1, #BookText, #txt, #txtContent, .chapter-content, .chapter-content-body, .chaptercontent, .read-content, .readcontent, .content_detail, .yd_text2, article.font_max, .showtxt",
+      "nextPage": "#cont-body ~ .page li.active + li a"
+    },
+    "enabled": true,
+    "id": "import-616841d7-f2d7-3965-ad42-037b8362ebc2"
+  },
+  {
+    "name": "在线书城（www.bookcheng.org）",
+    "url": "https://www.bookcheng.org/",
+    "search": {
+      "url": "https://www.bookcheng.org/search.php",
+      "method": "post",
+      "data": "{\"s\":\"%s\",\"searchtype\":\"articlename\"}",
+      "charset": "GBK",
+      "result": "#nr",
+      "bookName": "td:nth-of-type(1) > a",
+      "author": "td:nth-of-type(3)"
+    },
+    "toc": {
+      "item": "#chapterlist > ul > li > a"
+    },
+    "chapter": {
+      "content": "#content"
+    },
+    "enabled": true,
+    "id": "import-5f21180f-dbb2-38d7-9d69-6786286137b5"
+  },
+  {
+    "name": "三八小说阅读网（www.88gp.org）",
+    "url": "https://www.88gp.org/",
+    "search": {
+      "url": "https://www.88gp.org/search.php",
+      "method": "post",
+      "data": "{\"s\":\"%s\"}",
+      "charset": "GBK",
+      "result": "#author > tbody > tr",
+      "bookName": "td:nth-of-type(1) > a",
+      "author": "td:nth-of-type(3)"
+    },
+    "toc": {
+      "item": "div.ml_list > ul > li > a"
+    },
+    "chapter": {
+      "content": "div.novelcontent"
+    },
+    "enabled": true,
+    "id": "import-0670fc6d-d644-3793-a439-e1cf88183b60"
+  },
+  {
+    "name": "书斋阁书（www.shuzhaige.com）",
+    "url": "https://www.shuzhaige.com/",
+    "search": {
+      "url": "/e/search/index.php",
+      "method": "post",
+      "data": "{\"tbname\": \"bookname\", \"show\": \"title,writer\", \"tempid\": \"1\", \"keyboard\": \"%s\"}",
+      "result": "a[href]",
+      "bookName": "a[href]"
+    },
+    "toc": {
+      "item": "a[href]:matchesOwn(^(?:第.{1,13}[章回節节]|[0-9]{1,4}[、.．、：:]))"
+    },
+    "chapter": {
+      "content": "div#content",
+      "nextPage": "a:containsOwn(下一章)"
+    },
+    "enabled": true,
+    "id": "import-2e1a0828-bd5d-3429-ab9f-9800cef3e389"
+  },
+  {
+    "name": "天涯书库（tianyashuku.net）",
+    "url": "https://tianyashuku.net/",
+    "search": {
+      "url": "https://tianyashuku.net/e/search/index.php",
+      "method": "post",
+      "data": "{\"keyboard\":\"%s\",\"tbname\":\"bookname\",\"show\":\"title,writer\",\"tempid\":\"1\"}",
+      "charset": "UTF-8",
+      "result": "body.search > div.container > div.themebetter-ent-loop-column-content > article.themebetter-ent-loop-item",
+      "bookName": "h2 > a"
+    },
+    "toc": {
+      "item": "dd.line3 > a"
+    },
+    "chapter": {
+      "content": "div.m-article-text"
+    },
+    "enabled": true,
+    "id": "import-46ee7c21-b0ea-3ee8-9667-2864f90daced"
+  },
+  {
+    "name": "最新顶点小说网（www.xsdd.net）",
+    "url": "https://www.xsdd.net/",
+    "search": {
+      "url": "https://www.xsdd.net/search.php",
+      "method": "post",
+      "data": "{\"s\":\"%s\"}",
+      "charset": "GBK",
+      "result": "#author > tbody > tr",
+      "bookName": "td:nth-of-type(1) > a",
+      "author": "td:nth-of-type(3)"
+    },
+    "toc": {
+      "item": "div.ml_list > ul > li > a"
+    },
+    "chapter": {
+      "content": "div.novelcontent"
+    },
+    "enabled": true,
+    "id": "import-b384e65f-f692-3905-9eb7-4c12d678ab5f"
+  },
+  {
+    "name": "落霞小说3（www.luoxia123.com）",
+    "url": "https://www.luoxia123.com/",
+    "search": {
+      "url": "/e/search/index.php",
+      "method": "post",
+      "data": "{\"tbname\": \"bookname\", \"show\": \"title,writer\", \"tempid\": \"1\", \"keyboard\": \"%s\"}",
+      "result": "a[href]",
+      "bookName": "a[href]"
+    },
+    "toc": {
+      "item": "a[href]:matchesOwn(^(?:第.{1,13}[章回節节]|[0-9]{1,4}[、.．、：:]))"
+    },
+    "chapter": {
+      "content": "#content"
+    },
+    "enabled": true,
+    "id": "import-29e5c0ac-b5cf-32ea-ba10-e9ff92e4e0df"
+  },
+  {
+    "name": "免费言情小说网（www.k798.org）",
+    "url": "https://www.k798.org/",
+    "search": {
+      "url": "https://www.k798.org/search.php",
+      "method": "post",
+      "data": "{\"s\":\"%s\",\"searchtype\":\"articlename\"}",
+      "charset": "GBK",
+      "result": "#nr",
+      "bookName": "td:nth-of-type(1) > a",
+      "author": "td:nth-of-type(3)"
+    },
+    "toc": {
+      "item": "#chapterlist > ul > li > a"
+    },
+    "chapter": {
+      "content": "#content"
+    },
+    "enabled": true,
+    "id": "import-783316a1-cd05-3bd5-b37e-a81a7956ab6f"
+  },
+  {
+    "name": "新版笔趣阁（www.yaoyun.org）",
+    "url": "https://www.yaoyun.org/",
+    "search": {
+      "url": "https://www.yaoyun.org/search.php",
+      "method": "post",
+      "data": "{\"s\":\"%s\"}",
+      "charset": "GBK",
+      "result": "#author > tbody > tr",
+      "bookName": "td:nth-of-type(1) > a",
+      "author": "td:nth-of-type(3)"
+    },
+    "toc": {
+      "item": "div.ml_list > ul > li > a"
+    },
+    "chapter": {
+      "content": "div.novelcontent"
+    },
+    "enabled": true,
+    "id": "import-2240b6cf-5cc2-3adb-8972-8eff4f7b45ab"
+  },
+  {
+    "name": "林中书屋（www.linshuku.com）",
+    "url": "https://www.linshuku.com/",
+    "search": {
+      "url": "https://www.linshuku.com/search/",
+      "method": "post",
+      "data": "{\"searchtype\":\"all\",\"searchkey\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "#jieqi_page_contents > div.block > div.block_txt",
+      "bookName": "h2 > a",
+      "author": "p:nth-of-type(3)"
+    },
+    "toc": {
+      "item": "li > a"
+    },
+    "chapter": {
+      "content": "#nr1"
+    },
+    "enabled": true,
+    "id": "import-bdd57c87-e287-3b11-b144-19a944a979e0"
+  },
+  {
+    "name": "宝藏小说网（www.baoshu520.com）",
+    "url": "https://www.baoshu520.com/",
+    "search": {
+      "url": "https://www.baoshu520.com/search/",
+      "method": "post",
+      "data": "{\"searchtype\":\"all\",\"searchkey\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "#jieqi_page_contents > div.block > div.block_txt",
+      "bookName": "h2 > a",
+      "author": "p:nth-of-type(3)"
+    },
+    "toc": {
+      "item": "li > a"
+    },
+    "chapter": {
+      "content": "#nr1"
+    },
+    "enabled": true,
+    "id": "import-f9a6a41b-96e0-3131-af1d-23462731063b"
+  },
+  {
+    "name": "独步小说（www.dbxsn.com）",
+    "url": "https://www.dbxsn.com/",
+    "search": {
+      "url": "/plus/search.php?q=%s",
+      "method": "get",
+      "result": "a[href]",
+      "bookName": "a[href]"
+    },
+    "toc": {
+      "item": "a[href]:matchesOwn(^(?:第.{1,13}[章回節节]|[0-9]{1,4}[、.．、：:]))"
+    },
+    "chapter": {
+      "content": "#cont-body",
+      "nextPage": ".page a"
+    },
+    "enabled": true,
+    "id": "import-2fdc50e3-7fd8-3816-a9b7-3627e0f32db9"
+  },
+  {
+    "name": "笔趣阁（www.biquge555.net）",
+    "url": "https://www.biquge555.net/",
+    "search": {
+      "url": "/search/?searchkey=%s",
+      "method": "get",
+      "result": "a[href]",
+      "bookName": "a[href]"
+    },
+    "toc": {
+      "item": "a[href]:matchesOwn(^(?:第.{1,13}[章回節节]|[0-9]{1,4}[、.．、：:]))"
+    },
+    "chapter": {
+      "content": "#content, #chaptercontent, #chapterContent, #nr1, #BookText, #txt, #txtContent, .chapter-content, .chapter-content-body, .chaptercontent, .read-content, .readcontent, .content_detail, .yd_text2, article.font_max, .showtxt"
+    },
+    "enabled": true,
+    "id": "import-4a2e462f-aef2-34e1-aad9-54458dd5fc7a"
+  },
+  {
+    "name": "娜娜阅读（www.nana00.com）",
+    "url": "https://www.nana00.com/",
+    "search": {
+      "url": "/search/",
+      "method": "post",
+      "data": "{\"searchkey\": \"%s\", \"type\": \"articlename\"}",
+      "result": "a[href]",
+      "bookName": "a[href]"
+    },
+    "toc": {
+      "item": "a[href]:matchesOwn(^(?:第.{1,13}[章回節节]|[0-9]{1,4}[、.．、：:]))",
+      "nextPage": "#indexselect option:nth-child(n+2)"
+    },
+    "chapter": {
+      "content": "#content, #chaptercontent, #chapterContent, #nr1, #BookText, #txt, #txtContent, .chapter-content, .chapter-content-body, .chaptercontent, .read-content, .readcontent, .content_detail, .yd_text2, article.font_max, .showtxt"
+    },
+    "enabled": true,
+    "id": "import-5f6779d7-10d7-30a2-a2b9-487a04cd393d"
+  },
+  {
+    "name": "你的地址1#书源.com（www.nidedizhi1.com）",
+    "url": "https://www.nidedizhi1.com/",
+    "search": {
+      "url": "https://www.nidedizhi1.com/search/",
+      "method": "post",
+      "data": "{\"searchkey\":\"%s\",\"type\":\"articlename\"}",
+      "charset": "UTF-8",
+      "result": "div.main > div.branch_menu > div.article > div.content",
+      "bookName": "h6 > a",
+      "author": "p.author > a"
+    },
+    "book": {
+      "url": "https://www.nidedizhi1.com/\\Qgo/\\E([0-9]+)\\Q/\\E"
+    },
+    "toc": {
+      "url": "https://www.nidedizhi1.com/index/%s/",
+      "item": "ul.chapters > li > a",
+      "nextPage": "#indexselect > option[value]"
+    },
+    "chapter": {
+      "content": "div.articlecontent"
+    },
+    "enabled": true,
+    "id": "import-976ef50c-7034-3399-b6f5-9e32846f59a8"
+  },
+  {
+    "name": "我的书阁🎃（www.myshuge.org）",
+    "url": "https://www.myshuge.org/",
+    "search": {
+      "url": "https://www.myshuge.org/search/",
+      "method": "post",
+      "data": "{\"searchkey\":\"%s\",\"type\":\"articlename\"}",
+      "charset": "UTF-8",
+      "result": "div.main > div.branch_menu > div.article > div.content",
+      "bookName": "h6 > a",
+      "author": "p.author > a"
+    },
+    "book": {
+      "url": "https://www.myshuge.org/\\Qgo/\\E([0-9]+)\\Q/\\E"
+    },
+    "toc": {
+      "url": "https://www.myshuge.org/index/%s/",
+      "item": "ul.chapters > li > a",
+      "nextPage": "#indexselect > option[value]"
+    },
+    "chapter": {
+      "content": "div.articlecontent"
+    },
+    "enabled": true,
+    "id": "import-dc886b48-061c-3e20-a965-e1270e35554b"
+  },
+  {
+    "name": "呗希书网(魔法)（www.zhongeruye.com）",
+    "url": "https://www.zhongeruye.com/",
+    "search": {
+      "url": "https://www.zhongeruye.com/search/",
+      "method": "post",
+      "data": "{\"searchtype\":\"all\",\"searchkey\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "div.container > section.SHsectionThree > div.SHsectionThree-middle > p",
+      "bookName": "span:nth-of-type(2) > a",
+      "author": "span:nth-of-type(3) > a.g"
+    },
+    "book": {
+      "url": "https://www.zhongeruye.com/\\Qbook/\\E([0-9]+)\\Q/\\E"
+    },
+    "toc": {
+      "url": "https://www.zhongeruye.com/index/%s/",
+      "item": "li.BCsectionTwo-top-chapter > a.g",
+      "nextPage": "#indexselect > option:matchesOwn(^[0-9]+\\s*[-－~～至]\\s*[0-9]+(?:章|节|節|回)$)"
+    },
+    "chapter": {
+      "content": "#content"
+    },
+    "enabled": true,
+    "id": "import-25a6ea23-92c0-30f1-8707-d762c54069c3"
+  },
+  {
+    "name": "萝莉文学（www.luoliwx.net）",
+    "url": "https://www.luoliwx.net/",
+    "search": {
+      "url": "/search/",
+      "method": "post",
+      "data": "{\"searchkey\": \"%s\", \"submit\": \"\", \"type\": \"articlename\"}",
+      "result": "div.branch_menu > div.article > div.content",
+      "bookName": "h6 > a",
+      "bookUrl": "h6 > a",
+      "author": "p.author > a"
+    },
+    "book": {
+      "url": "\\Qshu/\\E([0-9]+)\\Q/\\E"
+    },
+    "toc": {
+      "url": "https://www.luoliwx.net/index/%s/",
+      "item": "ul.chapters > li > a",
+      "nextPage": "a:containsOwn(下一页), a:containsOwn(章节目录)"
+    },
+    "chapter": {
+      "content": "#novelcontent, #novelcontent p",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": true,
+    "id": "import-43e9243e-5d34-3175-8977-053296109f0a"
+  },
+  {
+    "name": "影书小说（wap.yingsx.com）",
+    "url": "https://wap.yingsx.com/",
+    "search": {
+      "url": "/s.php",
+      "method": "post",
+      "data": "{\"type\": \"articlename\", \"s\": \"%s\", \"submit\": \"\"}",
+      "result": "ul.fk li",
+      "bookName": "a:nth-of-type(2)",
+      "bookUrl": "a:nth-of-type(2)",
+      "author": "a:nth-of-type(3)"
+    },
+    "toc": {
+      "item": "section.zxjz > ul > li > a, ul.lb > li > a.xbk",
+      "nextPage": "a:matches(^\\s*\\Q查看更多章节>\\E\\s*$), div.fy > div.showpage > ul > li > a.xbk:matchesOwn(^[0-9]+\\s*[-－~～至]\\s*[0-9]+(?:章|节|節|回)$)"
+    },
+    "chapter": {
+      "content": "#nr",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": true,
+    "id": "import-9c951fb4-92f2-3250-9a3f-067811ddaac0"
+  },
+  {
+    "name": "可可文学（m.kekewx.com）",
+    "url": "https://m.kekewx.com/",
+    "search": {
+      "url": "/s.php",
+      "method": "post",
+      "data": "{\"s\": \"%s\", \"type\": \"articlename\"}",
+      "charset": "GBK",
+      "result": ".fk li",
+      "bookName": "a:nth-of-type(2)",
+      "bookUrl": "a:nth-of-type(2)",
+      "author": "a:nth-of-type(3)"
+    },
+    "book": {
+      "url": "\\Qbook/\\E([0-9]+)\\Q/\\E"
+    },
+    "toc": {
+      "url": "https://m.kekewx.com/1/%s/",
+      "item": "ul.lb > li > a.xbk",
+      "nextPage": ".showpage.r3 ul li a, a:containsOwn(全文目录)"
+    },
+    "chapter": {
+      "content": "#nr",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": true,
+    "id": "import-32a8ce46-6707-32fb-906e-9895005b7c15"
+  },
+  {
+    "name": "新言情小说（www.7v55.com）",
+    "url": "https://www.7v55.com/",
+    "search": {
+      "url": "https://www.7v55.com/search",
+      "method": "get",
+      "data": "{\"s\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "#alistbox > div.info > div.title",
+      "bookName": "h2 > a",
+      "author": "span"
+    },
+    "toc": {
+      "item": "div.liebiao > ul > li > a"
+    },
+    "chapter": {
+      "content": "#content"
+    },
+    "enabled": true,
+    "id": "import-606f3182-8675-3106-932a-ca1e96ed8d20"
+  },
+  {
+    "name": "爱看书吧（www.aidushu8.com）",
+    "url": "https://www.aidushu8.com/",
+    "search": {
+      "url": "https://www.aidushu8.com/searchs/",
+      "method": "post",
+      "data": "{\"searchtype\":\"all\",\"searchkey\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "div.container > div.side_commend > ul.flex > li.searchresult",
+      "bookName": "div:nth-of-type(2) > a > h3 > span.hot",
+      "bookUrl": "div:nth-of-type(2) > a"
+    },
+    "toc": {
+      "item": "#ul_all_chapters > li > a.no-happen"
+    },
+    "chapter": {
+      "content": "#article"
+    },
+    "enabled": true,
+    "id": "import-21431975-114b-35ab-874a-c966e83721da"
+  },
+  {
+    "name": "🚬 飞魔幻（m.fmh99.com）",
+    "url": "https://m.fmh99.com/",
+    "search": {
+      "url": "/home/search",
+      "method": "post",
+      "data": "{\"action\": \"search\", \"q\": \"%s\"}",
+      "result": "a[href]",
+      "bookName": "a[href]"
+    },
+    "toc": {
+      "item": "a[href]:matchesOwn(^(?:第.{1,13}[章回節节]|[0-9]{1,4}[、.．、：:]))"
+    },
+    "chapter": {
+      "content": "#BookText"
+    },
+    "enabled": true,
+    "id": "import-40b0f650-c204-3a5f-8b89-f438f218c387"
+  },
+  {
+    "name": "大米小说3（www.dmxs2.com）",
+    "url": "https://www.dmxs2.com/",
+    "search": {
+      "url": "https://www.dmxs2.com/search",
+      "method": "post",
+      "data": "{\"keyword\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "div.panel > div.panel-body > div.panel > div.col-md-10",
+      "bookName": "h4.bookTitle > a",
+      "author": "p.booktag > a.red"
+    },
+    "toc": {
+      "item": "dd.col-md-3 > a"
+    },
+    "chapter": {
+      "content": "#htmlContent"
+    },
+    "enabled": true,
+    "id": "import-58e32119-32ac-367d-accb-849801cbd7ff"
+  },
+  {
+    "name": "馊虎系列（www.erciyan.com）",
+    "url": "https://www.erciyan.com/",
+    "search": {
+      "url": "/author/%s/",
+      "method": "get",
+      "result": ".item",
+      "bookName": "dt > a",
+      "bookUrl": "dt > a",
+      "author": "span"
+    },
+    "toc": {
+      "item": ".section-list li a",
+      "nextPage": "option"
+    },
+    "chapter": {
+      "content": "#content, .content",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": true,
+    "id": "import-84f19e7c-e42c-3a00-af0c-c31ae274cb76"
+  },
+  {
+    "name": "仙域书库（www.xianyuandisplay.com）",
+    "url": "https://www.xianyuandisplay.com/",
+    "search": {
+      "url": "/search.php?keyWord=%s",
+      "method": "get",
+      "result": "a[href]",
+      "bookName": "a[href]"
+    },
+    "toc": {
+      "item": "a[href]:matchesOwn(^(?:第.{1,13}[章回節节]|[0-9]{1,4}[、.．、：:]))",
+      "nextPage": "option"
+    },
+    "chapter": {
+      "content": "#content",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": true,
+    "id": "import-20160e25-6621-381f-a816-79b8f342567b"
+  },
+  {
+    "name": "笔趣阁111（www.8tsw.com）",
+    "url": "https://www.8tsw.com/",
+    "search": {
+      "url": "/modules/article/search.php?searchkey=%s&page=1",
+      "method": "get",
+      "charset": "gbk",
+      "result": "a[href]",
+      "bookName": "a[href]"
+    },
+    "toc": {
+      "item": "a[href]:matchesOwn(^(?:第.{1,13}[章回節节]|[0-9]{1,4}[、.．、：:]))"
+    },
+    "chapter": {
+      "content": "#content"
+    },
+    "enabled": true,
+    "id": "import-bcf9016c-9088-3346-83e9-62eef8cee1ad"
+  },
+  {
+    "name": "笔趣阁118（www.biquge.casa）",
+    "url": "https://www.biquge.casa/",
+    "search": {
+      "url": "/modules/article/search.php",
+      "method": "post",
+      "data": "{\"searchkey\": \"%s\", \"searchtype\": \"all\", \"submit\": \"\"}",
+      "charset": "GBK",
+      "result": "#fengtui > div.bookbox",
+      "bookName": "div.p10 > div.bookinfo > h4.bookname > a",
+      "bookUrl": "div.p10 > div.bookinfo > h4.bookname > a"
+    },
+    "toc": {
+      "item": "#list-chapterAll > dd > a"
+    },
+    "chapter": {
+      "content": "#content, #chaptercontent, #chapterContent, #nr1, #BookText, #txt, #txtContent, .chapter-content, .chapter-content-body, .chaptercontent, .read-content, .readcontent, .content_detail, .yd_text2, article.font_max, .showtxt"
+    },
+    "enabled": true,
+    "id": "import-feb36235-2d5b-303c-bf3b-849156589aae"
+  },
+  {
+    "name": "系统小说（xitongliu.cn）",
+    "url": "https://xitongliu.cn/",
+    "search": {
+      "url": "/search/?searchkey=%s",
+      "method": "get",
+      "result": "#nr",
+      "bookName": "dd:nth-of-type(1) a",
+      "bookUrl": "dd:nth-of-type(1) a",
+      "author": "dd:nth-of-type(2) span"
+    },
+    "toc": {
+      "item": "#chapterList li a"
+    },
+    "chapter": {
+      "content": "#TextContent"
+    },
+    "enabled": true,
+    "id": "import-a324fb96-be77-36da-b2a1-2ee6bf3bb70e"
+  },
+  {
+    "name": "久久小说2（www.99xs.net）",
+    "url": "https://www.99xs.net/",
+    "search": {
+      "url": "https://www.99xs.net/cqyysearch/-------------.html",
+      "method": "get",
+      "data": "{\"wd\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "#searchList > li.clearfix",
+      "bookName": "div.detail > h4.title > a.searchkey"
+    },
+    "toc": {
+      "item": "li.col-lg-8 > a.btn"
+    },
+    "chapter": {
+      "content": "#desc > div.myui-panel-box.clearfix > div.myui-panel_bd > div.col-pd.text-collapse.content"
+    },
+    "enabled": true,
+    "id": "import-1bc765a4-5b85-357b-b554-6da2444e0e89"
+  },
+  {
+    "name": "阅宝书屋1（m.yuezibaomush1.com）",
+    "url": "https://m.yuezibaomush1.com/",
+    "search": {
+      "url": "/search.php?keyword=%s&submit=",
+      "method": "get",
+      "result": ".bookbox",
+      "bookName": "h4",
+      "bookUrl": "a",
+      "author": ".author"
+    },
+    "toc": {
+      "item": ".chapter li a",
+      "nextPage": "option"
+    },
+    "chapter": {
+      "content": "#nr1",
+      "nextPage": "#pt_next"
+    },
+    "enabled": true,
+    "id": "import-d109f5a1-1878-3748-856a-04a401e96418"
+  },
+  {
+    "name": "小说辞晨（www.171k.com）",
+    "url": "https://www.171k.com/",
+    "search": {
+      "url": "/search?keyword=%s",
+      "method": "get",
+      "result": ".col-md-10",
+      "bookName": "h4 a",
+      "bookUrl": "h4 a",
+      "author": "p:nth-of-type(1)"
+    },
+    "toc": {
+      "item": "dl .col-md-3 a"
+    },
+    "chapter": {
+      "content": "#htmlContent"
+    },
+    "enabled": true,
+    "id": "import-1e0cdc30-4b44-3c85-ab1a-018bd2243e17"
+  },
+  {
+    "name": "星星小说2（m.xiifan.com）",
+    "url": "https://m.xiifan.com/",
+    "search": {
+      "url": "https://m.xiifan.com/search.html",
+      "method": "post",
+      "data": "{\"keyword\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "div.mod > div.search-list > ul.clearfix > li",
+      "bookName": "a.tit",
+      "author": "a.tit"
+    },
+    "toc": {
+      "item": "div.bookshelf-list > ul > li > a"
+    },
+    "chapter": {
+      "content": "#chapterContent"
+    },
+    "enabled": true,
+    "id": "import-3433df42-c32f-3e16-a3ad-c8bab71202a3"
+  },
+  {
+    "name": "火高小说3（www.00shuge.com）",
+    "url": "https://www.00shuge.com/",
+    "search": {
+      "url": "/modules/article/search.php?q=%s",
+      "method": "get",
+      "result": ".grid tr:nth-of-type(n+2)",
+      "bookName": "td:nth-of-type(1) a",
+      "bookUrl": "td:nth-of-type(1) a",
+      "author": "td:nth-of-type(3)"
+    },
+    "toc": {
+      "item": "#list dd a"
+    },
+    "chapter": {
+      "content": "#content"
+    },
+    "enabled": true,
+    "id": "import-7c566db6-936d-3818-b892-6094812443af"
+  },
+  {
+    "name": "金银小说（www.fdxrz.com）",
+    "url": "https://www.fdxrz.com/",
+    "search": {
+      "url": "/search",
+      "method": "post",
+      "data": "{\"keyword\": \"%s\", \"page\": \"1\"}",
+      "result": "a[href]",
+      "bookName": "a[href]"
+    },
+    "toc": {
+      "item": "a[href]:matchesOwn(^(?:第.{1,13}[章回節节]|[0-9]{1,4}[、.．、：:]))"
+    },
+    "chapter": {
+      "content": "#content, #chaptercontent, #chapterContent, #nr1, #BookText, #txt, #txtContent, .chapter-content, .chapter-content-body, .chaptercontent, .read-content, .readcontent, .content_detail, .yd_text2, article.font_max, .showtxt"
+    },
+    "enabled": true,
+    "id": "import-ccb48879-6472-3290-aaa3-64c1ab43428a"
+  },
+  {
+    "name": "红叶书斋1（m.hongyebookzhai.com）",
+    "url": "https://m.hongyebookzhai.com/",
+    "search": {
+      "url": "/s.php",
+      "method": "post",
+      "data": "{\"s\": \"%s\", \"type\": \"articlename\", \"submit\": \"\"}",
+      "charset": "gbk",
+      "result": "a[href]",
+      "bookName": "a[href]"
+    },
+    "toc": {
+      "item": "ul.chapter > li > a",
+      "nextPage": "a:matches(^\\s*\\Q查看目录\\E\\s*$), a:matches(^\\s*\\Q下一页\\E\\s*$)"
+    },
+    "chapter": {
+      "content": "#nr1",
+      "nextPage": "#pb_next"
+    },
+    "enabled": true,
+    "id": "import-bef3e91a-956d-3c1c-a36f-79d3a63cc51c"
+  },
+  {
+    "name": "中文看书1（wap.zwkan.cc）",
+    "url": "https://wap.zwkan.cc/",
+    "search": {
+      "url": "https://wap.zwkan.cc/search",
+      "method": "post",
+      "data": "{\"kw\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "div.block > ul.lis > dl > li",
+      "bookName": "span.s2 > a",
+      "author": "span.s3"
+    },
+    "toc": {
+      "item": "ul.chapter > li > a"
+    },
+    "chapter": {
+      "content": "#nr1"
+    },
+    "enabled": true,
+    "id": "import-fa53f069-b93e-3d65-b667-10e59fbceb71"
+  },
+  {
+    "name": "米读小说1（m.miduxs.com）",
+    "url": "https://m.miduxs.com/",
+    "search": {
+      "url": "https://m.miduxs.com/search",
+      "method": "post",
+      "data": "{\"kw\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "div.block > ul.lis > dl > li",
+      "bookName": "span.s2 > a",
+      "author": "span.s3"
+    },
+    "toc": {
+      "item": "ul.chapter > li > a"
+    },
+    "chapter": {
+      "content": "#nr1"
+    },
+    "enabled": true,
+    "id": "import-1185a671-3c5a-3f7d-81c4-c4a09e87c856"
+  },
+  {
+    "name": "精华书阁（m.jhsssd.com）",
+    "url": "https://m.jhsssd.com/",
+    "search": {
+      "url": "https://m.jhsssd.com/s.php",
+      "method": "post",
+      "data": "{\"searchkey\":\"%s\",\"type\":\"articlename\"}",
+      "charset": "UTF-8",
+      "result": "body > section.list > ul.xbk > li.tjxs",
+      "bookName": "span.xsm > a",
+      "author": "span.xsm > a > font"
+    },
+    "toc": {
+      "item": "div > section.zxjz > ul > li > a, section.zxjz > ul > li > a",
+      "nextPage": "div.fenye > div.listpage > span.middle > select > option:matchesOwn(^[0-9]+\\s*[-－~～至]\\s*[0-9]+(?:章|节|節|回)$)"
+    },
+    "chapter": {
+      "content": "#nr1"
+    },
+    "enabled": true,
+    "id": "import-8a332026-0d5f-3e48-8700-0502b09c1851"
+  },
+  {
+    "name": "笔趣阁169（www.ttwcm.net）",
+    "url": "https://www.ttwcm.net/",
+    "search": {
+      "url": "https://www.ttwcm.net/search/",
+      "method": "post",
+      "data": "{\"searchkey\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "body > div.read_book > div.bookbox > div.bookinfo",
+      "bookName": "h4.bookname > i.iTit > a",
+      "author": "div.author"
+    },
+    "toc": {
+      "item": "div.directoryArea > p > a",
+      "nextPage": "#indexselect > option[value]"
+    },
+    "chapter": {
+      "content": "#chaptercontent"
+    },
+    "enabled": true,
+    "id": "import-699e6856-add4-31c5-bc89-ba744ce28236"
+  },
+  {
+    "name": "笔趣阁81（m.bqg6.xyz）",
+    "url": "https://m.bqg6.xyz/",
+    "search": {
+      "url": "/modules/article/waps.php?keyword=%s",
+      "method": "get",
+      "result": ".cover p",
+      "bookName": "a:nth-of-type(2)",
+      "bookUrl": "a:nth-of-type(2)",
+      "author": "a:nth-of-type(3)"
+    },
+    "toc": {
+      "item": ".chapter li a",
+      "nextPage": "a:containsOwn(下一页), a:containsOwn(查看目录)",
+      "isDesc": true
+    },
+    "chapter": {
+      "content": "div.text"
+    },
+    "enabled": true,
+    "id": "import-f7563b4b-06ef-334f-9b6c-6659cdc10f02"
+  },
+  {
+    "name": "抖音小说（www.douyinxs.com）",
+    "url": "https://www.douyinxs.com/",
+    "search": {
+      "url": "/search/",
+      "method": "post",
+      "data": "{\"searchkey\": \"%s\", \"Submit\": \"\"}",
+      "result": ".novelslist2 li:nth-of-type(n+2)",
+      "bookName": ".s2 a",
+      "bookUrl": ".s2 a",
+      "author": ".s4"
+    },
+    "toc": {
+      "item": "#list dd a"
+    },
+    "chapter": {
+      "content": "#content",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": true,
+    "id": "import-64182555-aac2-32cd-b86d-8cdb36d7add1"
+  },
+  {
+    "name": "书院书城（m.19shuyuan.com）",
+    "url": "https://m.19shuyuan.com/",
+    "search": {
+      "url": "/s.php",
+      "method": "post",
+      "data": "{\"s\": \"%s\", \"type\": \"articlename\"}",
+      "charset": "GBK",
+      "result": ".search_box .search_list",
+      "bookName": "a",
+      "bookUrl": "a"
+    },
+    "toc": {
+      "item": ".p2:nth-child(5) > li:nth-child(n+1) > a",
+      "nextPage": "option"
+    },
+    "chapter": {
+      "content": ".novelcontent, #novelcontent",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": true,
+    "id": "import-5c240455-1048-3c71-a5d1-012eb6aa049d"
+  },
+  {
+    "name": "玄幻文学2（m.xhwx8.com）",
+    "url": "https://m.xhwx8.com/",
+    "search": {
+      "url": "https://m.xhwx8.com/search",
+      "method": "post",
+      "data": "{\"kw\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "div.block > ul.lis > dl > li",
+      "bookName": "span.s2 > a",
+      "author": "span.s3"
+    },
+    "toc": {
+      "item": "ul.chapter > li > a"
+    },
+    "chapter": {
+      "content": "#nr1"
+    },
+    "enabled": true,
+    "id": "import-3c31695f-9f03-3c4e-9a81-5f58bbd70f1d"
+  },
+  {
+    "name": "陌上阁书1（m.xszww2.com）",
+    "url": "https://m.xszww2.com/",
+    "search": {
+      "url": "/search.php?keyword=%s",
+      "method": "get",
+      "result": ".lis li",
+      "bookName": ".s2 a",
+      "bookUrl": ".s2 a",
+      "author": ".s3"
+    },
+    "toc": {
+      "item": "div.book_last > dl > dd > a",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "chapter": {
+      "content": "#chaptercontent",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": true,
+    "id": "import-33b3b0c3-3c33-33d1-8efa-bf99b945cd39"
+  },
+  {
+    "name": "一五中文（www.15zw.com）",
+    "url": "https://www.15zw.com/",
+    "search": {
+      "url": "https://www.15zw.com/search.html",
+      "method": "post",
+      "data": "{\"s\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "#hotcontent > div.l > div.item > dl",
+      "bookName": "dt > a",
+      "author": "dt > a"
+    },
+    "toc": {
+      "item": "dl > a"
+    },
+    "chapter": {
+      "content": "#booktxt"
+    },
+    "enabled": true,
+    "id": "import-45939757-43d1-39c3-8263-2fa06893c6ca"
+  },
+  {
+    "name": "少年小说1（www.snxs.org）",
+    "url": "https://www.snxs.org/",
+    "search": {
+      "url": "https://www.snxs.org/search.html",
+      "method": "post",
+      "data": "{\"s\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "div.box > div.row > div.col-12 > dl",
+      "bookName": "dd:nth-of-type(1) > h3 > a",
+      "author": "dd.book_other > span > a"
+    },
+    "toc": {
+      "item": "li.col-md-3 > a"
+    },
+    "chapter": {
+      "content": "#novelcontent"
+    },
+    "enabled": true,
+    "id": "import-0496a41a-244f-3c54-a8de-9d9488756cce"
+  },
+  {
+    "name": "笔趣阁15（m.shfljx.com）",
+    "url": "https://m.shfljx.com/",
+    "search": {
+      "url": "/sdfgsdyugfsdugf.html?ie=gbk&s=5256649918672294880&q=%s",
+      "method": "get",
+      "result": ".bookbox",
+      "bookName": "h4",
+      "bookUrl": "h4 a",
+      "author": ".author a"
+    },
+    "toc": {
+      "item": "div.book_last > dl > dd > a",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "chapter": {
+      "content": "#chaptercontent",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": true,
+    "id": "import-e64fc606-f401-34ac-98cd-1a3758602f6d"
+  },
+  {
+    "name": "海棠书屋🎃#1（m.haitang4.com）",
+    "url": "https://m.haitang4.com/",
+    "search": {
+      "url": "/s.php",
+      "method": "post",
+      "data": "{\"searchkey\": \"%s\"}",
+      "result": "ul.topul>li",
+      "bookName": "h2>a",
+      "bookUrl": "h2>a",
+      "author": ".author"
+    },
+    "toc": {
+      "item": "div.chapters > ul > li > a",
+      "nextPage": "a:matches(^\\s*\\Q下一页\\E\\s*$)"
+    },
+    "chapter": {
+      "content": "div#content",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": false,
+    "id": "import-a4f55e3f-e20a-3888-8f89-a92bdf7f7389"
+  },
+  {
+    "name": "肉肉屋2（m.rourouwu2.com）",
+    "url": "https://m.rourouwu2.com/",
+    "search": {
+      "url": "/s.php",
+      "method": "post",
+      "data": "{\"s\": \"%s\", \"type\": \"articlename\"}",
+      "charset": "gbk",
+      "result": ".fk li",
+      "bookName": "a:nth-of-type(2)",
+      "bookUrl": "a:nth-of-type(2)",
+      "author": "a:nth-of-type(3)"
+    },
+    "toc": {
+      "item": "section.zxjz ul li > a, #zjlb > ul.lb > li > a[href]",
+      "nextPage": ".gengduo > a[href], div.fy > div.showpage > ul > li > a.xbk"
+    },
+    "chapter": {
+      "content": "#nr"
+    },
+    "enabled": false,
+    "id": "import-a09f0a8c-0000-302f-bfea-18345afc829b"
+  },
+  {
+    "name": "PO18文学2（www.po18m.com）",
+    "url": "https://www.po18m.com/",
+    "search": {
+      "url": "/modules/article/search.php",
+      "method": "post",
+      "data": "{\"searchkey\": \"%s\"}",
+      "result": ".bookinfo",
+      "bookName": ".bookname",
+      "bookUrl": ".bookinfo a",
+      "author": ".author"
+    },
+    "toc": {
+      "item": "#list-chapterAll a",
+      "nextPage": "a:containsOwn(下一页), h2 a"
+    },
+    "chapter": {
+      "content": ".readcontent",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": false,
+    "id": "import-6af60703-c959-3a36-b4bd-62fabb57fbc6"
+  },
+  {
+    "name": "御书阁（www.yulinsw.com）",
+    "url": "https://www.yulinsw.com/",
+    "search": {
+      "url": "https://www.yulinsw.com/search/",
+      "method": "post",
+      "data": "{\"searchtype\":\"all\",\"action\":\"login\",\"searchkey\":\"%s\"}",
+      "charset": "UTF-8",
+      "result": "#fengtui > div.bookbox > div.p10 > div.bookinfo",
+      "bookName": "h4.bookname > a",
+      "author": "div.author"
+    },
+    "toc": {
+      "item": "dd > a"
+    },
+    "chapter": {
+      "content": "#rtext"
+    },
+    "enabled": false,
+    "id": "import-3cebf678-0b68-3550-be4e-6e6ca16f937e"
+  },
+  {
+    "name": "搜小说网（wap.sou78.com）",
+    "url": "https://wap.sou78.com/",
+    "search": {
+      "url": "/s.php",
+      "method": "post",
+      "data": "{\"s\": \"%s\", \"type\": \"articlename\"}",
+      "charset": "gbk",
+      "result": ".search_list",
+      "bookName": "a",
+      "bookUrl": "a",
+      "author": "a:nth-of-type(3)"
+    },
+    "toc": {
+      "item": ".info_chapters .p2:nth-of-type(2) li a",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "chapter": {
+      "content": "#novelcontent",
+      "nextPage": "a:containsOwn(下一章)"
+    },
+    "enabled": false,
+    "id": "import-a2725ec6-e96f-3b08-accd-d3fb6c1b69e1"
+  },
+  {
+    "name": "🔞情人游戏（m.qingrenyouxi.com）",
+    "url": "https://m.qingrenyouxi.com/",
+    "search": {
+      "url": "/s.php",
+      "method": "post",
+      "data": "{\"s\": \"%s\", \"type\": \"articlename\"}",
+      "charset": "gbk",
+      "result": ".search_list",
+      "bookName": "a",
+      "bookUrl": "a",
+      "author": "a:nth-of-type(3)"
+    },
+    "toc": {
+      "item": ".info_chapters li a",
+      "nextPage": "option:nth-of-type(n+2)"
+    },
+    "chapter": {
+      "content": "#novelcontent"
+    },
+    "enabled": false,
+    "id": "import-51b42079-a092-3b02-8988-a6efc00cc7cd"
+  },
+  {
+    "name": "️PO脸红心跳（wap.powenwu3.com）",
+    "url": "https://wap.powenwu3.com/",
+    "search": {
+      "url": "/s.php",
+      "method": "post",
+      "data": "{\"s\": \"%s\", \"type\": \"articlename\"}",
+      "charset": "gbk",
+      "result": ".line",
+      "bookName": "a.blue",
+      "bookUrl": "a.blue"
+    },
+    "book": {
+      "url": "\\Qbook/\\E([0-9]+)\\Q/\\E"
+    },
+    "toc": {
+      "url": "https://wap.powenwu3.com/48/%s/",
+      "item": "#all_chapter > ul > li > a",
+      "nextPage": "a:containsOwn(下一页), a:containsOwn(查看目录)"
+    },
+    "chapter": {
+      "content": "#htmlContent",
+      "nextPage": "a:containsOwn(下页)"
+    },
+    "enabled": false,
+    "id": "import-43adca35-e81b-30ed-a270-a2b71c034aa6"
+  },
+  {
+    "name": "PO18文学🎃#3（m.po18yq.com）",
+    "url": "https://m.po18yq.com/",
+    "search": {
+      "url": "https://m.po18yq.com/s.php",
+      "method": "post",
+      "data": "{\"s\":\"%s\",\"type\":\"articlename\"}",
+      "charset": "GBK",
+      "result": "body > div.slist > ul.fk > li",
+      "bookName": "a.blue",
+      "author": "a:nth-of-type(3)"
+    },
+    "toc": {
+      "item": "section.zxjz ul li > a, #zjlb > ul.lb > li > a[href]",
+      "nextPage": ".gengduo > a[href], div.fy > div.showpage > ul > li > a.xbk"
+    },
+    "chapter": {
+      "content": "#nr"
+    },
+    "enabled": false,
+    "id": "import-ec35a201-a6b7-3278-bd6b-8825f613e687"
+  },
+  {
+    "name": "https://www.yuwangshe.in/（www.yuwangshe.in）",
+    "url": "https://www.yuwangshe.in/",
+    "search": {
+      "url": "https://www.yuwangshe.in/modules/article/search.php",
+      "method": "post",
+      "data": "{\"searchkey\":\"%s\"}",
+      "charset": "GBK",
+      "result": "main[data-jiyue-placeholder]",
+      "bookName": "a"
+    },
+    "toc": {
+      "item": "div.col-sm-12 > div.panel > div.panel-body > ul.list-group > li > a"
+    },
+    "chapter": {
+      "content": "div.panel-body"
+    },
+    "enabled": false,
+    "id": "import-958c05b1-e39f-3687-959b-79c400fd6a92"
+  },
+  {
+    "name": "PO18全本🎃（www.sougou.work）",
+    "url": "https://www.sougou.work/",
+    "search": {
+      "url": "/modules/article/search.php",
+      "method": "post",
+      "data": "{\"searchkey\": \"%s\"}",
+      "result": ".bookinfo",
+      "bookName": ".bookname",
+      "bookUrl": ".bookinfo a",
+      "author": ".author"
+    },
+    "toc": {
+      "item": "#list-chapterAll a",
+      "nextPage": "a:containsOwn(下一页), h2 a"
+    },
+    "chapter": {
+      "content": ".readcontent",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": false,
+    "id": "import-a7efabac-3737-34ab-8d50-15712ee17e95"
+  },
+  {
+    "name": "肉文屋2（www.gb84.com）",
+    "url": "https://www.gb84.com/",
+    "search": {
+      "url": "/modules/article/search.php?searchkey=%s&page=1",
+      "method": "get",
+      "charset": "GBK",
+      "result": ".row .col-md-4.col-xs-4.book-coverlist",
+      "bookName": "h4",
+      "bookUrl": "h4 a",
+      "author": "small"
+    },
+    "toc": {
+      "item": ".panel-body dd a"
+    },
+    "chapter": {
+      "content": ".panel-body, #htmlContent"
+    },
+    "enabled": false,
+    "id": "import-13c20ec7-ad20-3556-b68c-d6e4c973eb51"
+  },
+  {
+    "name": "肉文NP#2（www.rouwennp.org）",
+    "url": "https://www.rouwennp.org/",
+    "search": {
+      "url": "/search.html",
+      "method": "post",
+      "data": "{\"searchkey\": \"%s\"}",
+      "result": ".ser-ret li",
+      "bookName": "h3",
+      "bookUrl": "a",
+      "author": "em span:nth-of-type(2)"
+    },
+    "toc": {
+      "item": "#chapterList li a"
+    },
+    "chapter": {
+      "content": "#TextContent"
+    },
+    "enabled": false,
+    "id": "import-69d87567-e3ea-30d7-9915-235fec80d4ba"
+  },
+  {
+    "name": "露露书小（m.lulushu18.com）",
+    "url": "https://m.lulushu18.com/",
+    "search": {
+      "url": "/home/search",
+      "method": "post",
+      "data": "{\"action\": \"search\", \"q\": \"%s\"}",
+      "result": ".ptm-list-view-cell.ptm-img.ptm-col-xs-4",
+      "bookName": ".ptm-img-body a",
+      "bookUrl": ".ptm-img-body a"
+    },
+    "toc": {
+      "item": "#chapterlist li a",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "chapter": {
+      "content": "#BookText",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": false,
+    "id": "import-abb4e50b-2bf0-34dc-a85f-9697a6c03e5d"
+  },
+  {
+    "name": "污书小屋（www.miaoquan2016.com）",
+    "url": "https://www.miaoquan2016.com/",
+    "search": {
+      "url": "/search/",
+      "method": "post",
+      "data": "{\"searchkey\": \"%s\", \"type\": \"articlename\"}",
+      "result": ".article",
+      "bookName": ".content h6",
+      "bookUrl": ".content h6 a",
+      "author": ".content p a"
+    },
+    "toc": {
+      "item": "div.list_xm > ul > li > a, ul.chapters > li > a",
+      "nextPage": "a:matches(^\\s*\\Q章节目录\\E\\s*$), #indexselect > option[value]"
+    },
+    "chapter": {
+      "content": ".articlecontent p",
+      "nextPage": ".articlecontent a"
+    },
+    "enabled": false,
+    "id": "import-0044b71e-a776-370c-84ab-1256b55a7c43"
+  },
+  {
+    "name": "PO183（m.3322t.com）",
+    "url": "https://m.3322t.com/",
+    "search": {
+      "url": "/s.php",
+      "method": "post",
+      "data": "{\"type\": \"articlename\", \"s\": \"%s\"}",
+      "charset": "gbk",
+      "result": ".searchresult p",
+      "bookName": "a",
+      "bookUrl": "a"
+    },
+    "book": {
+      "url": "\\Qbook/\\E([0-9]+)\\Q/\\E"
+    },
+    "toc": {
+      "url": "https://m.3322t.com/3/%s/",
+      "item": "ul.chapters > li > a",
+      "nextPage": "a:containsOwn(下一页), .gochapter a"
+    },
+    "chapter": {
+      "content": "#novelcontent",
+      "filterTxt": "上一章|下一章|加入书签|返回目录"
+    },
+    "enabled": false,
+    "id": "import-dfbe2c92-7d61-3b83-a8fc-de64f8bae08b"
+  },
+  {
+    "name": "新御书屋3（m.yswnovel.com）",
+    "url": "https://m.yswnovel.com/",
+    "search": {
+      "url": "/modules/article/search.php",
+      "method": "post",
+      "data": "{\"searchkey\": \"%s\"}",
+      "result": "#sitebox dl",
+      "bookName": "h3 a",
+      "bookUrl": "a",
+      "author": ".book_other"
+    },
+    "toc": {
+      "item": "#newlist > ul > li > a, #readerlist > ul > li > a",
+      "nextPage": "a:matches(^\\s*\\Q目录\\E\\s*$), #wrapper > div.jump-list > div.hd-sel > select > option[value]"
+    },
+    "chapter": {
+      "content": "#YiJianZhan",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": false,
+    "id": "import-568c1f4e-b090-35bc-b81d-466b5825c673"
+  },
+  {
+    "name": "🎃PO18文学🎃#2（m.po18as.com）",
+    "url": "https://m.po18as.com/",
+    "search": {
+      "url": "/modules/article/search.php",
+      "method": "post",
+      "data": "{\"searchkey\": \"%s\", \"searchtype\": \"all\"}",
+      "result": "#sitebox > dl",
+      "bookName": "dd:nth-of-type(1) > h3 > a",
+      "bookUrl": "dd:nth-of-type(1) > h3 > a"
+    },
+    "toc": {
+      "item": "#newlist > ul > li > a, #readerlist > ul > li > a",
+      "nextPage": "a:matches(^\\s*\\Q目录\\E\\s*$), #wrapper > div.jump-list > div.hd-sel > select > option[value]"
+    },
+    "chapter": {
+      "content": "#YiJianZhan"
+    },
+    "enabled": false,
+    "id": "import-fce94300-9664-3b5a-a53b-a3e24d3a0755"
+  },
+  {
+    "name": "BL小说2（m.xtfree1.com）",
+    "url": "https://m.xtfree1.com/",
+    "search": {
+      "url": "https://m.xtfree1.com/s.php",
+      "method": "post",
+      "data": "{\"s\":\"%s\",\"type\":\"articlename\"}",
+      "charset": "GBK",
+      "result": "body > div.slist > ul.fk > li",
+      "bookName": "a.blue",
+      "author": "a:nth-of-type(3)"
+    },
+    "toc": {
+      "item": "section.zxjz > ul > li > a, ul.lb > li > a.xbk",
+      "nextPage": "a:matches(^\\s*\\Q查看更多章节>\\E\\s*$), div.fy > div.showpage > ul > li > a.xbk:matchesOwn(^[0-9]+\\s*[-－~～至]\\s*[0-9]+(?:章|节|節|回)$)"
+    },
+    "chapter": {
+      "content": "#nr"
+    },
+    "enabled": false,
+    "id": "import-185bb42e-2ffa-3443-9230-afc0f1f17a93"
+  },
+  {
+    "name": "🚬 PO18文学（m.po18vip.me）",
+    "url": "https://m.po18vip.me/",
+    "search": {
+      "url": "/modules/article/search.php",
+      "method": "post",
+      "data": "{\"searchkey\": \"%s\"}",
+      "result": "#sitebox dl",
+      "bookName": "h3 a",
+      "bookUrl": "a",
+      "author": ".book_other"
+    },
+    "toc": {
+      "item": "#newlist > ul > li > a, #readerlist > ul > li > a",
+      "nextPage": "a:matches(^\\s*\\Q目录\\E\\s*$), #wrapper > div.jump-list > div.hd-sel > select > option[value]"
+    },
+    "chapter": {
+      "content": "#YiJianZhan",
+      "filterTxt": "本章未完.*继续阅读|上一章|目录|下一页|上一页|下一章",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": false,
+    "id": "import-e3d79b32-776b-38dd-bbc4-de9fb770f52e"
+  },
+  {
+    "name": "🔞寂寞书库（m.jimoshuku.com）",
+    "url": "https://m.jimoshuku.com/",
+    "search": {
+      "url": "/modules/article/search.php",
+      "method": "post",
+      "data": "{\"searchkey\": \"%s\"}",
+      "result": "#sitebox dl",
+      "bookName": "h3 a",
+      "bookUrl": "a",
+      "author": ".book_other"
+    },
+    "toc": {
+      "item": "#newlist > ul > li > a, #readerlist > ul > li > a",
+      "nextPage": "a:matches(^\\s*\\Q目录\\E\\s*$), #wrapper > div.jump-list > div.hd-sel > select > option[value]"
+    },
+    "chapter": {
+      "content": "#YiJianZhan",
+      "filterTxt": "本章未完.*继续阅读|上一章|目录|下一页|上一页|下一章",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "enabled": false,
+    "id": "import-3945e84d-86e1-3189-abf9-b3fdd305fe05"
+  },
+  {
+    "name": "御书屋书（m.eyushuwu.com）",
+    "url": "https://m.eyushuwu.com/",
+    "search": {
+      "url": "/s.php",
+      "method": "post",
+      "data": "{\"type\": \"articlename\", \"s\": \"%s\", \"submit\": \"\"}",
+      "charset": "gbk",
+      "result": ".search_list",
+      "bookName": "a",
+      "bookUrl": "a",
+      "author": "a:nth-of-type(3)"
+    },
+    "toc": {
+      "item": ".info_chapters ul:nth-of-type(2) li a",
+      "nextPage": "a:containsOwn(下一页)"
+    },
+    "chapter": {
+      "content": "#novelcontent",
+      "filterTxt": "大家可以到全文阅读|校风港|ROU.*|-"
+    },
+    "enabled": false,
+    "id": "import-80762bf0-5a95-376a-9b93-5a346b6e1077"
   }
 ]

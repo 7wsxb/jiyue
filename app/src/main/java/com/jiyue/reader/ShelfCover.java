@@ -19,6 +19,7 @@ import android.view.View;
 import android.view.ViewOutlineProvider;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -31,7 +32,12 @@ final class ShelfCover extends View {
     private static final Pattern BOOK_ID = Pattern.compile("[0-9a-f]{64}");
     private static final ThreadPoolExecutor LOADER = new ThreadPoolExecutor(1, 1, 15L, TimeUnit.SECONDS,
             new LinkedBlockingQueue<>(), task -> new Thread(task, "jiyue-shelf-covers"));
-    static { LOADER.allowCoreThreadTimeOut(true); }
+    private static final ThreadPoolExecutor ONLINE_LOADER = new ThreadPoolExecutor(3, 3, 15L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(), task -> new Thread(task, "jiyue-search-covers"));
+    static {
+        LOADER.allowCoreThreadTimeOut(true);
+        ONLINE_LOADER.allowCoreThreadTimeOut(true);
+    }
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final LruCache<String, Bitmap> CACHE = new LruCache<String, Bitmap>(6 * 1024 * 1024) {
         @Override protected int sizeOf(String key, Bitmap value) { return value.getAllocationByteCount(); }
@@ -45,6 +51,7 @@ final class ShelfCover extends View {
     private StaticLayout typeset;
     private int cloth = CLOTH[0];
     private Runnable pending;
+    private NovelSearch.Source coverSource;
 
     ShelfCover(Context context) {
         super(context);
@@ -61,8 +68,18 @@ final class ShelfCover extends View {
     }
 
     void bind(String bookId, String bookTitle) {
+        bind(bookId, bookTitle, null);
+    }
+
+    void bindSearchResult(String bookTitle, NovelSearch.Hit edition) {
+        if (edition.coverUrl.isEmpty()) bind("search:" + bookTitle, bookTitle, null);
+        else bind(edition.coverUrl, bookTitle, edition.source);
+    }
+
+    private void bind(String bookId, String bookTitle, NovelSearch.Source source) {
         if (id.equals(bookId) && title.equals(bookTitle)) return;
         cancelLoad();
+        coverSource = source;
         id = bookId;
         title = bookTitle;
         image = CACHE.get(id);
@@ -91,20 +108,29 @@ final class ShelfCover extends View {
     }
 
     private void cancelLoad() {
-        if (pending != null) LOADER.remove(pending);
+        if (pending != null) (coverSource == null ? LOADER : ONLINE_LOADER).remove(pending);
         pending = null;
     }
 
     private void load() {
-        if (image != null || pending != null || !BOOK_ID.matcher(id).matches()) return;
+        if (image != null || pending != null || (coverSource == null && !BOOK_ID.matcher(id).matches())) return;
         String requested = id;
+        NovelSearch.Source source = coverSource;
         Context app = getContext().getApplicationContext();
         pending = new Runnable() {
             @Override public void run() {
                 Bitmap bitmap = CACHE.get(requested);
                 if (bitmap == null) {
-                    File file = CoverThumbnail.file(new File(Book.library(app), requested));
-                    if (file.isFile()) bitmap = BitmapFactory.decodeFile(file.getPath());
+                    if (source == null) {
+                        File file = CoverThumbnail.file(new File(Book.library(app), requested));
+                        if (file.isFile()) bitmap = BitmapFactory.decodeFile(file.getPath());
+                    } else {
+                        try {
+                            bitmap = CoverThumbnail.decode(new NovelSearch().cover(source, requested));
+                        } catch (IOException ignored) {
+                            // The typeset jacket stays visible when a source cannot supply an image.
+                        }
+                    }
                     if (bitmap != null) CACHE.put(requested, bitmap);
                 }
                 Bitmap result = bitmap;
@@ -116,7 +142,7 @@ final class ShelfCover extends View {
                 });
             }
         };
-        LOADER.execute(pending);
+        (source == null ? LOADER : ONLINE_LOADER).execute(pending);
     }
 
     @Override protected void onDraw(Canvas canvas) {

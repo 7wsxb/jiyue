@@ -12,10 +12,13 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /** A native scroller with a bounded chapter window. Positions use the original section text. */
 final class ScrollChapters extends ScrollView {
@@ -27,7 +30,7 @@ final class ScrollChapters extends ScrollView {
     private final Observer observer;
     private final LinearLayout stack;
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
-    private final Set<Integer> pending = new HashSet<>();
+    private final Map<Integer, Future<?>> pending = new HashMap<>();
     private final Set<Integer> unavailable = new HashSet<>();
     private int generation, current = -1, anchor, restore = -1, bias;
     private int reportedChapter = -1, reportedOffset;
@@ -37,6 +40,8 @@ final class ScrollChapters extends ScrollView {
     private int margin;
     private Typeface font = Typeface.DEFAULT;
     private boolean closed, stoppedMotion;
+    private boolean userScroll;
+    private boolean onlineWindowEnabled, localOnly;
     private final Runnable fill = this::fillNeighbors;
 
     ScrollChapters(Context context, Book book, Observer observer) {
@@ -73,15 +78,17 @@ final class ScrollChapters extends ScrollView {
         bias = 0;
         add(chapter, text);
         requestLayout();
-        post(fill);
+        if (!book.isOnline()) post(fill);
     }
 
     void clear() {
         generation++;
         removeCallbacks(fill);
+        for (Future<?> task : pending.values()) task.cancel(true);
         pending.clear();
         unavailable.clear();
         current = restore = -1;
+        onlineWindowEnabled = false;
         reportedChapter = -1;
         fling(0);
         stack.removeAllViews();
@@ -94,8 +101,27 @@ final class ScrollChapters extends ScrollView {
         loader.shutdownNow();
     }
 
+    void startOnlineWindow(boolean localOnly) {
+        if (this.localOnly != localOnly) unavailable.clear();
+        this.localOnly = localOnly;
+        onlineWindowEnabled = true;
+        fillNeighbors();
+    }
+
+    void pauseOnlineRequests(int target) {
+        if (!book.isOnline()) return;
+        onlineWindowEnabled = false;
+        removeCallbacks(fill);
+        generation++;
+        for (Map.Entry<Integer, Future<?>> entry : pending.entrySet()) {
+            if (target < 0 || entry.getKey() < target || entry.getKey() > target + 2)
+                entry.getValue().cancel(true);
+        }
+        pending.clear();
+    }
+
     private void fillNeighbors() {
-        if (current < 0 || closed) return;
+        if (current < 0 || closed || (book.isOnline() && !onlineWindowEnabled)) return;
         int top = getScrollY(), height = getHeight();
         for (int i = stack.getChildCount() - 1; i >= 0; i--) {
             View v = stack.getChildAt(i);
@@ -105,24 +131,32 @@ final class ScrollChapters extends ScrollView {
                 stack.removeViewAt(i);
             }
         }
+        if (!book.isOnline()) {
+            request(current + 1);
+            request(current - 1);
+            View first = stack.getChildAt(0);
+            View last = stack.getChildAt(stack.getChildCount() - 1);
+            if (last != null && last.getHeight() > 0 && last.getBottom() < top + 2 * height)
+                request((Integer) last.getTag() + 1);
+            if (first != null && first.getHeight() > 0 && top - first.getTop() < height)
+                request((Integer) first.getTag() - 1);
+            return;
+        }
+        // Keep the automatic window forward-only and bounded. A newly inserted chapter must
+        // never trigger another fill pass; otherwise short chapters can walk the whole book.
         request(current + 1);
-        request(current - 1);
-        // A file can have many tiny chapters. Populate enough neighbors to actually scroll.
-        View first = stack.getChildAt(0);
-        View last = stack.getChildAt(stack.getChildCount() - 1);
-        if (last != null && last.getHeight() > 0 && last.getBottom() < top + 2 * height)
-            request((Integer) last.getTag() + 1);
-        if (first != null && first.getHeight() > 0 && top - first.getTop() < height)
-            request((Integer) first.getTag() - 1);
+        request(current + 2);
+        userScroll = false;
     }
 
     private void request(int chapter) {
         if (chapter < 0 || chapter >= book.chapterCount() || node(chapter) != null
-                || unavailable.contains(chapter) || !pending.add(chapter)) return;
+                || unavailable.contains(chapter) || pending.containsKey(chapter)) return;
         int token = generation;
-        loader.execute(() -> {
+        boolean offline = localOnly;
+        pending.put(chapter, loader.submit(() -> {
             try {
-                String text = book.readChapter(chapter);
+                String text = offline ? book.readLocalText(chapter) : book.readChapter(chapter);
                 post(() -> {
                     if (closed || token != generation) return;
                     pending.remove(chapter);
@@ -138,7 +172,7 @@ final class ScrollChapters extends ScrollView {
                     if (restore >= 0) requestLayout();
                 });
             }
-        });
+        }));
     }
 
     private void add(int chapter, CharSequence text) {
@@ -180,13 +214,16 @@ final class ScrollChapters extends ScrollView {
     }
 
     @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
-        if (current >= 0 && restore < 0) { restore = current; bias = 0; }
+        if (current >= 0 && restore < 0) {
+            restore = current;
+            bias = 0;
+        }
         super.onSizeChanged(w, h, oldW, oldH);
     }
 
     @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
         super.onLayout(changed, l, t, r, b);
-        if (current >= 0) {
+        if (!book.isOnline() && current >= 0) {
             removeCallbacks(fill);
             post(fill);
         }
@@ -199,20 +236,32 @@ final class ScrollChapters extends ScrollView {
         if (body == null || body.getLayout() == null) return;
         int wanted = Math.max(0, vertical(body, anchor) + bias);
         scrollTo(0, wanted);
-        View first = stack.getChildAt(0), last = stack.getChildAt(stack.getChildCount() - 1);
-        int firstChapter = (Integer) first.getTag(), lastChapter = (Integer) last.getTag();
-        // The temporarily loaded chapter window can be too short to place the requested line
-        // at the top. Keep the original offset until an adjacent chapter supplies the space.
-        if (getScrollY() < wanted && lastChapter < book.chapterCount() - 1
-                && !unavailable.contains(lastChapter + 1)) {
-            request(lastChapter + 1);
-            return;
+        if (book.isOnline()) {
+            boolean needsFollowingContent = getScrollY() < wanted && current + 1 < book.chapterCount();
+            if (needsFollowingContent) {
+                int limit = Math.min(book.chapterCount() - 1, current + 2);
+                for (int chapter = current + 1; chapter <= limit; chapter++) {
+                    if (unavailable.contains(chapter)) break;
+                    if (node(chapter) == null) return;
+                }
+            }
         }
-        if (lastChapter == book.chapterCount() - 1 && last.getBottom() - first.getTop() < getHeight()
-                && firstChapter > 0 && !unavailable.contains(firstChapter - 1)) {
-            request(firstChapter - 1);
-            return;
+        if (!book.isOnline()) {
+            View first = stack.getChildAt(0), last = stack.getChildAt(stack.getChildCount() - 1);
+            int firstChapter = (Integer) first.getTag(), lastChapter = (Integer) last.getTag();
+            if (getScrollY() < wanted && lastChapter < book.chapterCount() - 1
+                    && !unavailable.contains(lastChapter + 1)) {
+                request(lastChapter + 1);
+                return;
+            }
+            if (lastChapter == book.chapterCount() - 1 && last.getBottom() - first.getTop() < getHeight()
+                    && firstChapter > 0 && !unavailable.contains(firstChapter - 1)) {
+                request(firstChapter - 1);
+                return;
+            }
         }
+        // Layout restoration must not fetch chapters. The visible chapter was explicitly
+        // requested by the reader; adjacent content is fetched by the bounded fill pass.
         restore = -1;
         if (getScrollY() == wanted) notifyPosition(body);
         else recordViewport();
@@ -222,6 +271,10 @@ final class ScrollChapters extends ScrollView {
         super.onScrollChanged(x, y, oldX, oldY);
         if (current < 0 || restore >= 0 || closed || getVisibility() != VISIBLE) return;
         recordViewport();
+        if (onlineWindowEnabled && userScroll && y < oldY && current > 0) {
+            unavailable.remove(current - 1);
+            request(current - 1);
+        }
     }
 
     private void recordViewport() {
@@ -234,8 +287,12 @@ final class ScrollChapters extends ScrollView {
             int line = lines.getLineForVertical(Math.max(0, y - v.getTop() - v.getPaddingTop()));
             anchor = lines.getLineStart(line);
             current = chapter;
-            removeCallbacks(fill);
-            post(fill);
+            if (!book.isOnline()) {
+                unavailable.remove(current + 1);
+                unavailable.remove(current + 2);
+                removeCallbacks(fill);
+                post(fill);
+            }
             notifyPosition(v);
             break;
         }
@@ -260,6 +317,7 @@ final class ScrollChapters extends ScrollView {
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) stoppedMotion = false;
+        if (event.getActionMasked() == MotionEvent.ACTION_MOVE) userScroll = true;
         return super.dispatchTouchEvent(event);
     }
 

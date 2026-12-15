@@ -11,6 +11,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.SocketException;
@@ -52,6 +53,70 @@ public class NovelDownloaderTest {
             }
         }
         throw new AssertionError("缺少书源 " + id);
+    }
+
+    @Test public void previewPrefersTheRuleIntroAndReusesASearchIntroOffline() throws Exception {
+        NovelSearch.Hit hit = hit("so-2", "https://mirror.example/", "book/1/");
+        Pages web = new Pages();
+        web.html.put(hit.url, "<meta name='description' content='站点描述'><div id='intro'><p>简介：潮汐中的航程。</p></div>");
+        assertEquals("潮汐中的航程。", NovelDownloader.preview(web, hit));
+        assertEquals(Collections.singletonList(hit.url), web.requests);
+
+        web.requests.clear();
+        NovelSearch.Hit known = new NovelSearch.Hit(hit.source, hit.title, hit.author, hit.url, "", "远航的故事。");
+        assertEquals("远航的故事。", NovelDownloader.preview(web, known));
+        assertTrue(web.requests.isEmpty());
+    }
+
+    @Test public void previewFallsBackToAFilteredParagraphWithoutFollowingPagination() throws Exception {
+        NovelSearch.Hit hit = hit("so-2", "https://mirror.example/", "book/1/");
+        Pages web = new Pages();
+        web.html.put(hit.url, "<meta name='description' content='航海记最新章节、全文免费阅读，无弹窗。'>"
+                + "<div id='intro'><p>暂无简介。</p></div>"
+                + "<dl><dt>最新</dt><dt>全部</dt><dd><a href='https://other.example/ad'>推广</a></dd>"
+                + "<dd><a href='a'>出港</a></dd><dd><a href='b'>归航</a></dd></dl>");
+        web.html.put(hit.url + "a", "<div id='content'><p>出港</p><div class='bottem2'>广告</div>"
+                + "<p>天晴，帆起。</p><p>第二段。</p></div><a id='pager_next' href='a_2'>下一页</a>");
+        assertEquals("天晴，帆起。\n第二段。", NovelDownloader.preview(web, hit));
+        assertEquals(Arrays.asList(hit.url, hit.url + "a"), web.requests);
+    }
+
+    @Test public void previewUsesSeparateDirectoryWhenDetailIsUnavailable() throws Exception {
+        String base = "https://mirror.example/";
+        NovelSearch.Hit hit = hit("so-10", base, "book/567/");
+        Pages web = new Pages();
+        String directory = base + "newbook/567/";
+        web.html.put(directory, "<div class='menu'><div class='border'><ul><li><a href='1'>出港</a></li></ul></div></div>");
+        web.html.put(directory + "1", "<div id='txt'>打开帆。</div>");
+        assertEquals("打开帆。", NovelDownloader.preview(web, hit));
+        assertEquals(Arrays.asList(hit.url, directory, directory + "1"), web.requests);
+    }
+
+    @Test public void previewSkipsAnEmptyChapterAndTruncatesAtACodePointBoundary() throws Exception {
+        NovelSearch.Hit hit = hit("so-2", "https://mirror.example/", "book/1/");
+        Pages web = new Pages();
+        web.html.put(hit.url, "<dl><dt>最新</dt><dt>全部</dt><dd><a href='a'>序</a></dd>"
+                + "<dd><a href='b'>出港</a></dd><dd><a href='c'>归航</a></dd></dl>");
+        web.html.put(hit.url + "a", "<div id='content'>章节正在加载中，请稍候。</div>");
+        String longParagraph = String.join("", Collections.nCopies(281, "🌊"));
+        web.html.put(hit.url + "b", "<div id='content'>" + longParagraph + "</div>");
+        assertEquals(longParagraph.substring(0, 2 * 280) + "…", NovelDownloader.preview(web, hit));
+        assertEquals(Arrays.asList(hit.url, hit.url + "a", hit.url + "b"), web.requests);
+    }
+
+    @Test public void previewSkipsARemovedChapterButStopsAfterTwoRequests() throws Exception {
+        NovelSearch.Hit hit = hit("so-2", "https://mirror.example/", "book/1/");
+        Pages web = new Pages();
+        web.html.put(hit.url, "<dl><dt>最新</dt><dt>全部</dt><dd><a href='a'>序</a></dd>"
+                + "<dd><a href='b'>出港</a></dd><dd><a href='c'>归航</a></dd></dl>");
+        web.errors.put(hit.url + "a", new ArrayList<>(Arrays.asList(
+                new FileNotFoundException("书源返回 HTTP 404"), new FileNotFoundException("书源返回 HTTP 404"))));
+        web.html.put(hit.url + "b", "<div id='content'>潮声低回。</div>");
+        assertEquals("潮声低回。", NovelDownloader.preview(web, hit));
+        web.requests.clear();
+        web.errors.put(hit.url + "b", new ArrayList<>(Collections.singletonList(new FileNotFoundException("书源返回 HTTP 410"))));
+        assertEquals("", NovelDownloader.preview(web, hit));
+        assertEquals(Arrays.asList(hit.url, hit.url + "a", hit.url + "b"), web.requests);
     }
 
     @Test public void directoryPagesAndChapterPartsPublishInOrderThenOpenCompletelyOffline() throws Exception {

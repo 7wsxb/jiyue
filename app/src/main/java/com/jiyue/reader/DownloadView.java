@@ -13,9 +13,16 @@ final class DownloadView extends ScrollView {
     private final TextView status;
     private final ProgressBar bar;
     private final Button retry, back;
+    private final boolean onlineRead;
 
     DownloadView(Context c, ReadingSettings style, NovelSearch.Hit hit, Runnable retryAction, Runnable backAction) {
+        this(c, style, hit, false, retryAction, backAction);
+    }
+
+    DownloadView(Context c, ReadingSettings style, NovelSearch.Hit hit, boolean onlineRead,
+                 Runnable retryAction, Runnable backAction) {
         super(c);
+        this.onlineRead = onlineRead;
         setFillViewport(true);
         setBackgroundColor(style.shelfBackground());
         LinearLayout content = Ui.column(c);
@@ -38,11 +45,11 @@ final class DownloadView extends ScrollView {
         status.setGravity(Gravity.CENTER);
         content.addView(status);
         Ui.gap(content, 20);
-        retry = Ui.button(c, "重新下载", style.panelText(), style.shelfBackground());
+        retry = Ui.button(c, onlineRead ? "重试当前书源" : "重新下载", style.panelText(), style.shelfBackground());
         retry.setOnClickListener(v -> retryAction.run());
         retry.setVisibility(GONE);
         content.addView(retry, Ui.MATCH, Ui.WRAP);
-        back = Ui.button(c, "取消下载", style.shelfBackground(), style.panelText());
+        back = Ui.button(c, onlineRead ? "取消阅读" : "取消下载", style.shelfBackground(), style.panelText());
         back.setOnClickListener(v -> backAction.run());
         content.addView(back, Ui.MATCH, Ui.WRAP);
         progress(0, 0);
@@ -59,8 +66,18 @@ final class DownloadView extends ScrollView {
 
     void failed(String reason) {
         bar.setVisibility(GONE);
-        status.setText("下载失败\n" + reason);
+        status.setText((onlineRead ? "当前书源读取失败\n" : "下载失败\n") + reason);
         retry.setVisibility(VISIBLE);
-        back.setText("返回搜索结果");
+        back.setText(onlineRead ? "选择其他书源" : "返回搜索结果");
+    }
+
+    void failed(String reason, Runnable retryAction, Runnable alternateAction) {
+        failed(reason);
+        retry.setOnClickListener(v -> retryAction.run());
+        if (onlineRead && alternateAction != null) {
+            back.setOnClickListener(v -> alternateAction.run());
+        } else if (onlineRead) {
+            back.setText("返回搜索结果");
+        }
     }
 }

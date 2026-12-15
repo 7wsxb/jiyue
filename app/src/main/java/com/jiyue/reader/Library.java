@@ -21,8 +21,8 @@ final class Library {
     static final String ALL = "all";
     static final String UNGROUPED = "";
     private static final String[] SHELF_RECORD_KEYS = {
-            "title.", "sections.", "chapter.", "offset.", "chapterTitle.", "progress.", "pinned.", "group.",
-            "listen."
+            "title.", "sections.", "chapter.", "offset.", "chapterTitle.", "chapterLink.", "progress.",
+            "pinned.", "group.", "listen."
     };
     // Foreground activities and import workers can own separate Library instances.
     private static final Object SHELF_LOCK = new Object();
@@ -238,6 +238,7 @@ final class Library {
     int sections(String id) { return prefs.getInt("sections." + id, 1); }
     int chapter(String id) { return prefs.getInt("chapter." + id, 0); }
     int offset(String id) { return prefs.getInt("offset." + id, 0); }
+    String chapterLink(String id) { return prefs.getString("chapterLink." + id, ""); }
     String active() { return prefs.getString("active", ""); }
     void backToShelf() { prefs.edit().remove("active").apply(); }
 
@@ -272,9 +273,12 @@ final class Library {
         String id = book.id;
         synchronized (SHELF_LOCK) {
             if (!prefs.contains("sections." + id) && !ids("books").contains(id)) return;
-            prefs.edit().putInt("chapter." + id, chapter).putInt("offset." + id, offset)
+            SharedPreferences.Editor edit = prefs.edit().putInt("chapter." + id, chapter).putInt("offset." + id, offset)
                     .putString("chapterTitle." + id, book.chapterTitle(chapter))
-                    .putFloat("progress." + id, progress).apply();
+                    .putFloat("progress." + id, progress);
+            String link = book.stableChapterLink(chapter);
+            if (link.isEmpty()) edit.remove("chapterLink." + id); else edit.putString("chapterLink." + id, link);
+            edit.apply();
         }
     }
 

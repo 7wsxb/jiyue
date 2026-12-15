@@ -61,38 +61,46 @@ final class SpeechSegmenter {
     }
 
     static Segment firstAtOrAfter(CharSequence text, int offset, int maxLength) {
-        final Segment[] found = new Segment[1];
-        final int minimum = Math.max(0, offset);
-        scan(text, 0, maxLength, segment -> {
-            if (found[0] == null && segment.end > minimum) found[0] = segment;
-        });
-        return found[0];
+        return find(text, 0, 0, Math.max(0, offset), maxLength);
+    }
+
+    /** Continue at a known segment boundary without rescanning the chapter. */
+    static Segment next(CharSequence text, int start, int maxLength) {
+        return find(text, 0, start, start, maxLength);
     }
 
     private static void scan(CharSequence text, int base, int maxLength, Sink sink) {
-        int maximum = Math.max(4, maxLength);
-        int n = text.length();
-        int index = 0;
-        while (index < n) {
-            int limit = Math.min(n, index + maximum);
-            int end = sentenceEnd(text, index, n);
-            int split = end <= limit ? end : longSplit(text, index, limit);
-            emit(text, base, index, split, sink);
-            index = split;
+        int start = 0;
+        Segment segment;
+        while ((segment = find(text, base, start, start, maxLength)) != null) {
+            sink.onSegment(segment);
+            start = segment.end - base;
         }
     }
 
-    private static void emit(CharSequence text, int base, int start, int end, Sink sink) {
-        int from = start, to = end;
-        while (from < to && isWhitespace(text.charAt(from))) from++;
-        while (to > from && isWhitespace(text.charAt(to - 1))) to--;
-        if (from >= to) return;
-        sink.onSegment(new Segment(base + start, base + end,
-                text.subSequence(from, to).toString()));
+    private static Segment find(CharSequence text, int base, int start, int minimum, int maxLength) {
+        int maximum = Math.max(4, maxLength);
+        int n = text.length();
+        while (start < n) {
+            int limit = Math.min(n, start + maximum);
+            int end = sentenceEnd(text, start, limit, n);
+            int split = end <= limit ? end : longSplit(text, start, limit);
+            if (split > minimum) {
+                int from = start, to = split;
+                while (from < to && isWhitespace(text.charAt(from))) from++;
+                while (to > from && isWhitespace(text.charAt(to - 1))) to--;
+                if (from < to) {
+                    return new Segment(base + start, base + split,
+                            text.subSequence(from, to).toString());
+                }
+            }
+            start = split;
+        }
+        return null;
     }
 
-    private static int sentenceEnd(CharSequence text, int start, int n) {
-        for (int i = start; i < n; i++) {
+    private static int sentenceEnd(CharSequence text, int start, int limit, int n) {
+        for (int i = start; i < limit; i++) {
             char c = text.charAt(i);
             if (c == '\n' || c == '\r') {
                 if (c == '\r' && i + 1 < n && text.charAt(i + 1) == '\n') return i + 2;
@@ -100,14 +108,14 @@ final class SpeechSegmenter {
             }
             if (isTerminator(c)) {
                 int end = i + 1;
-                while (end < n && (isTerminator(text.charAt(end)) || isClosing(text.charAt(end)))) {
+                while (end <= limit && end < n && (isTerminator(text.charAt(end)) || isClosing(text.charAt(end)))) {
                     end++;
                 }
                 return end;
             }
             if (c == '.' && periodBoundary(text, start, i, n)) {
                 int end = i + 1;
-                while (end < n && (text.charAt(end) == '.' || isClosing(text.charAt(end)))) end++;
+                while (end <= limit && end < n && (text.charAt(end) == '.' || isClosing(text.charAt(end)))) end++;
                 return end;
             }
         }

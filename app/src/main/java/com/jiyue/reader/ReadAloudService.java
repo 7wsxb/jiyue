@@ -9,10 +9,12 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.res.AssetFileDescriptor;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
+import android.media.MediaPlayer;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Binder;
@@ -22,9 +24,9 @@ import android.os.Looper;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
+import android.widget.Toast;
 
 import java.io.IOException;
-import java.io.Reader;
 import java.nio.charset.CharacterCodingException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -99,13 +101,16 @@ public final class ReadAloudService extends Service {
     private boolean focusHeld, resumeOnFocus;
     private boolean noisyRegistered;
     private BroadcastReceiver noisyReceiver;
+    private ReadingVoice selectedVoice;
+    private JiyueSpeech localSpeech;
+    private MediaPlayer preview;
+    private Runnable previewFinished;
     private TextToSpeech tts;
     private boolean ttsReady, ttsChecked;
     private String ttsProblem;
     private boolean voiceMissing;
     private int ttsGeneration;
     private Runnable ttsInitTimeout;
-    private boolean retrySessionAfterTts;
     private String activeUtteranceId;
     private int activeUtteranceLength;
     private String timedUtterance;
@@ -160,6 +165,7 @@ public final class ReadAloudService extends Service {
         active = this;
         library = new Library(this);
         speed = ReadAloudPreferences.speed(this);
+        selectedVoice = ReadAloudPreferences.selectedVoice(this);
         state = ReadAloudState.idle(speed);
         notifications = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
@@ -220,15 +226,10 @@ public final class ReadAloudService extends Service {
             bookTask.cancel(true);
             bookTask = null;
         }
-        clearTimeout();
-        if (session != null) {
-            session = null;
-        }
-        if (tts != null) {
-            try { tts.stop(); tts.shutdown(); } catch (RuntimeException ignored) {}
-            tts = null;
-            ttsReady = false;
-        }
+        stopPreview();
+        if (session != null) session.stop();
+        session = null;
+        shutdownTts();
         abandonFocus();
         unregisterNoisy();
         if (mediaSession != null) {
@@ -255,21 +256,32 @@ public final class ReadAloudService extends Service {
 
     void pauseListening() {
         if (destroyed) return;
+        stopPreview();
         resumeOnFocus = false;
         if (session != null && (state.phase == ReadAloudState.Phase.PLAYING
                 || state.phase == ReadAloudState.Phase.PREPARING)) {
             abandonFocus();
             session.pause();
+        } else if (pendingRequest != null && state.phase == ReadAloudState.Phase.PREPARING) {
+            // The page may still be loading when the user opens a preview.
+            pendingRequest = null;
+            if (bookTask != null) bookTask.cancel(true);
+            shutdownTts();
+            abandonFocus();
+            applyState(new ReadAloudState(ReadAloudState.Phase.PAUSED, state.bookId,
+                    state.bookTitle, state.chapterTitle, "", "", state.chapter,
+                    state.chapterCount, state.offset, speed, false));
         }
     }
 
     void resumeListening() {
         if (destroyed) return;
-        if (session == null) {
-            if (pendingRequest != null) retry();
+        stopPreview();
+        if (state.phase != ReadAloudState.Phase.PAUSED) return;
+        if (session == null || !ttsReady) {
+            startRequest(currentRequest());
             return;
         }
-        if (state.phase != ReadAloudState.Phase.PAUSED) return;
         if (!requestFocus()) {
             session.fail("无法获得音频焦点，请重试。", false);
             return;
@@ -284,6 +296,7 @@ public final class ReadAloudService extends Service {
 
     void stopListening() {
         if (destroyed) return;
+        stopPreview();
         resumeOnFocus = false;
         pendingRequest = null;
         if (bookTask != null) {
@@ -308,11 +321,11 @@ public final class ReadAloudService extends Service {
     }
 
     void nextChapter() {
-        if (!destroyed && session != null) session.nextChapter();
+        if (!destroyed && session != null && state.isActive()) session.nextChapter();
     }
 
     void previousChapter() {
-        if (!destroyed && session != null) session.previousChapter();
+        if (!destroyed && session != null && state.isActive()) session.previousChapter();
     }
 
     void setSpeed(float value) {
@@ -326,49 +339,82 @@ public final class ReadAloudService extends Service {
         }
     }
 
+    private Request currentRequest() {
+        return new Request(state.bookId, state.bookTitle, state.chapterTitle, state.chapter,
+                state.chapterCount, state.offset);
+    }
+
     void retry() {
-        if (destroyed) return;
-        if (session != null) {
-            if (state.phase != ReadAloudState.Phase.ERROR) return;
-            ensureMediaSession();
-            if (tts != null && ttsReady && ttsProblem == null) {
-                if (!requestFocus()) {
-                    session.fail("无法获得音频焦点，请重试。", false);
-                    return;
-                }
-                if (!ensureForegroundForResume()) {
-                    abandonFocus();
-                    return;
-                }
-                session.retry();
-            } else {
-                retrySessionAfterTts = true;
-                initTts();
-            }
+        if (!destroyed && state.phase == ReadAloudState.Phase.ERROR) startRequest(currentRequest());
+    }
+
+    void selectVoice(ReadingVoice voice) {
+        if (destroyed || selectedVoice.equals(voice)) return;
+        stopPreview();
+        if (selectedVoice.builtIn() != voice.builtIn()) shutdownTts();
+        selectedVoice = voice;
+        if (state.phase == ReadAloudState.Phase.PLAYING
+                || state.phase == ReadAloudState.Phase.PREPARING
+                || state.phase == ReadAloudState.Phase.ERROR) {
+            startRequest(currentRequest());
+        }
+    }
+
+    void previewVoice(ReadingVoice voice, Runnable finished) {
+        if (destroyed || !voice.builtIn()) {
+            finished.run();
             return;
         }
-        if (pendingRequest == null || state.phase != ReadAloudState.Phase.ERROR) return;
-        ensureMediaSession();
-        applyState(ReadAloudState.preparing(pendingRequest.bookId, pendingRequest.bookTitle,
-                pendingRequest.chapterTitle, pendingRequest.chapter, pendingRequest.chapterCount,
-                pendingRequest.offset, speed));
-        if (bookError != null) {
-            bookError = null;
-            loadBook(pendingRequest);
+        pauseListening();
+        if (!requestFocus()) {
+            finished.run();
+            Toast.makeText(this, "无法获得音频焦点，请稍后再试。", Toast.LENGTH_SHORT).show();
+            return;
         }
-        if (tts == null || !ttsReady || ttsProblem != null) {
-            ttsProblem = null;
-            voiceMissing = false;
-            ttsChecked = false;
-            initTts();
-        } else {
-            ttsChecked = true;
-            maybeStartSession();
+        registerNoisy();
+        previewFinished = finished;
+        try (AssetFileDescriptor clip = getAssets().openFd("voice-previews/" + voice.sid + ".wav")) {
+            MediaPlayer player = new MediaPlayer();
+            preview = player;
+            player.setAudioAttributes(audioAttributes);
+            player.setDataSource(clip.getFileDescriptor(), clip.getStartOffset(), clip.getLength());
+            player.setOnPreparedListener(mp -> {
+                if (mp != preview) return;
+                try { mp.start(); } catch (RuntimeException e) { previewFailed(); }
+            });
+            player.setOnCompletionListener(mp -> {
+                if (mp == preview) stopPreview();
+            });
+            player.setOnErrorListener((mp, what, extra) -> {
+                if (mp == preview) previewFailed();
+                return true;
+            });
+            player.prepareAsync();
+        } catch (IOException | RuntimeException e) {
+            previewFailed();
         }
+    }
+
+    private void previewFailed() {
+        stopPreview();
+        Toast.makeText(this, "无法播放该音色的试听片段。", Toast.LENGTH_SHORT).show();
+    }
+
+    void stopPreview() {
+        if (previewFinished == null) return;
+        Runnable finished = previewFinished;
+        previewFinished = null;
+        MediaPlayer player = preview;
+        preview = null;
+        if (player != null) player.release();
+        abandonFocus();
+        unregisterNoisy();
+        finished.run();
     }
 
     private void startRequest(Request request) {
         if (destroyed) return;
+        stopPreview();
         ensureMediaSession();
         resumeOnFocus = false;
         abandonFocus();
@@ -392,7 +438,6 @@ public final class ReadAloudService extends Service {
         ttsChecked = false;
         ttsProblem = null;
         voiceMissing = false;
-        retrySessionAfterTts = false;
         applyState(ReadAloudState.preparing(request.bookId, request.bookTitle,
                 request.chapterTitle, request.chapter, request.chapterCount, request.offset, speed));
         loadBook(request);
@@ -450,6 +495,13 @@ public final class ReadAloudService extends Service {
             tts = null;
         }
         if (ttsInitTimeout != null) main.removeCallbacks(ttsInitTimeout);
+        if (selectedVoice.builtIn()) {
+            // The model itself loads on the synthesis thread only after local text is available.
+            ttsInitTimeout = null;
+            ttsChecked = ttsReady = true;
+            maybeStartSession();
+            return;
+        }
         ttsInitTimeout = () -> {
             if (destroyed || token != ttsGeneration || ttsChecked) return;
             ttsGeneration++;
@@ -461,7 +513,7 @@ public final class ReadAloudService extends Service {
                 try { tts.stop(); tts.shutdown(); } catch (RuntimeException ignored) {}
                 tts = null;
             }
-            afterTtsChecked();
+            maybeStartSession();
         };
         main.postDelayed(ttsInitTimeout, TTS_INIT_TIMEOUT_MS);
         try {
@@ -470,7 +522,7 @@ public final class ReadAloudService extends Service {
             main.removeCallbacks(ttsInitTimeout);
             ttsChecked = true;
             ttsProblem = "语音引擎初始化失败，请重试。";
-            afterTtsChecked();
+            maybeStartSession();
         }
     }
 
@@ -515,30 +567,7 @@ public final class ReadAloudService extends Service {
             voiceMissing = false;
         }
         ttsChecked = true;
-        afterTtsChecked();
-    }
-
-    private void afterTtsChecked() {
-        if (destroyed) return;
-        if (session != null && retrySessionAfterTts) {
-            retrySessionAfterTts = false;
-            ensureMediaSession();
-            if (ttsProblem != null) {
-                session.fail(ttsProblem, voiceMissing);
-                return;
-            }
-            if (!requestFocus()) {
-                session.fail("无法获得音频焦点，请重试。", false);
-                return;
-            }
-            if (!ensureForegroundForResume()) {
-                abandonFocus();
-                return;
-            }
-            session.retry();
-        } else if (session == null) {
-            maybeStartSession();
-        }
+        maybeStartSession();
     }
 
     private void applyVoice() {
@@ -660,7 +689,7 @@ public final class ReadAloudService extends Service {
             return;
         }
         ReadAloudSession created = new ReadAloudSession(new SessionSpeech(),
-                new BookChapters(book), sessionListener, SpeechSegmenter.DEFAULT_MAX_LENGTH, speed);
+                new BookChapters(book), sessionListener, selectedVoice.segmentLength(), speed);
         session = created;
         Request request = pendingRequest;
         pendingRequest = null;
@@ -689,19 +718,12 @@ public final class ReadAloudService extends Service {
 
     private void onAudioFocusChange(int change) {
         if (destroyed) return;
+        if (preview != null && change < 0) {
+            stopPreview();
+            return;
+        }
         if (change == AudioManager.AUDIOFOCUS_GAIN) {
-            if (resumeOnFocus && session != null && state.phase == ReadAloudState.Phase.PAUSED) {
-                resumeOnFocus = false;
-                if (!requestFocus()) {
-                    session.fail("无法获得音频焦点，请重试。", false);
-                    return;
-                }
-                if (!ensureForegroundForResume()) {
-                    abandonFocus();
-                    return;
-                }
-                session.resume();
-            }
+            if (resumeOnFocus && state.phase == ReadAloudState.Phase.PAUSED) resumeListening();
         } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
                 || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
             if (session != null && (state.phase == ReadAloudState.Phase.PLAYING
@@ -954,6 +976,12 @@ public final class ReadAloudService extends Service {
     }
 
     private void shutdownTts() {
+        clearTimeout();
+        activeUtteranceId = null;
+        if (localSpeech != null) {
+            localSpeech.close();
+            localSpeech = null;
+        }
         if (tts != null) {
             try { tts.stop(); tts.shutdown(); } catch (RuntimeException ignored) {}
             tts = null;
@@ -1009,11 +1037,8 @@ public final class ReadAloudService extends Service {
     }
 
     private void onUtteranceStop(String id) {
-        if (destroyed) return;
-        if (id != null && id.equals(activeUtteranceId)) {
-            activeUtteranceId = null;
-            clearTimeout();
-        }
+        // stop() clears the active ID before asking the system engine to stop.
+        if (id != null && id.equals(activeUtteranceId)) onUtteranceError(id);
     }
 
     private final class SessionSpeech implements ReadAloudSession.Speech {
@@ -1022,10 +1047,22 @@ public final class ReadAloudService extends Service {
         }
 
         @Override public boolean speak(String text, String utteranceId) {
-            if (destroyed || tts == null || !ttsReady) return false;
+            if (destroyed || !ttsReady || (!selectedVoice.builtIn() && tts == null)) return false;
             clearTimeout();
             activeUtteranceId = utteranceId;
             activeUtteranceLength = text.length();
+            if (selectedVoice.builtIn()) {
+                if (localSpeech == null) localSpeech = new JiyueSpeech(main, getAssets());
+                localSpeech.speak(text, selectedVoice.sid, speed,
+                        () -> onUtteranceStart(utteranceId), () -> onUtteranceDone(utteranceId),
+                        () -> {
+                            if (utteranceId.equals(activeUtteranceId) && session != null) {
+                                session.fail("内置语音朗读失败，请重试或切换到系统语音。", false);
+                            }
+                        });
+                armTimeout(utteranceId, 90000L);
+                return true;
+            }
             int result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId);
             if (result != TextToSpeech.SUCCESS) {
                 activeUtteranceId = null;
@@ -1035,8 +1072,15 @@ public final class ReadAloudService extends Service {
             return true;
         }
 
+        @Override public void prepareNext(String text) {
+            if (selectedVoice.builtIn() && localSpeech != null) {
+                localSpeech.prepareNext(text, selectedVoice.sid, speed);
+            }
+        }
+
         @Override public void stop() {
             clearTimeout();
+            if (localSpeech != null) localSpeech.stop();
             activeUtteranceId = null;
             if (tts != null) tts.stop();
         }
@@ -1055,12 +1099,8 @@ public final class ReadAloudService extends Service {
             task = worker.submit(() -> {
                 String value = null;
                 String reason = null;
-                try (Reader reader = source.openLocalChapter(chapter)) {
-                    StringBuilder builder = new StringBuilder();
-                    char[] buffer = new char[4096];
-                    int count;
-                    while ((count = reader.read(buffer)) >= 0) builder.append(buffer, 0, count);
-                    value = builder.toString();
+                try {
+                    value = source.readLocalText(chapter);
                 } catch (CharacterCodingException e) {
                     reason = "正文无法解码，请重新导入。";
                 } catch (IOException e) {

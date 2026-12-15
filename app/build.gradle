@@ -1,5 +1,27 @@
-layout.buildDirectory.set(file('/Users/kai/Desktop/jiyue/JiyueBuild'))
 apply plugin: 'com.android.application'
+
+layout.buildDirectory.set(rootProject.layout.projectDirectory.dir('other/build/app'))
+def engine = rootProject.file('native/jiyue-tts')
+def ttsBuild = layout.buildDirectory.dir('jiyue-tts')
+
+// Ordinary app builds use the fixed model layout and dictionaries included in the project.
+// The vendor archives and Python conversion environment are only needed when updating them.
+def ttsTables = tasks.register('unpackJiyueTtsTables', Sync) {
+    from zipTree(new File(engine, 'runtime-tables.zip'))
+    into ttsBuild.map { it.dir('generated') }
+}
+def ttsNative = tasks.register('compileJiyueTts', Exec) {
+    dependsOn ttsTables
+    inputs.dir(ttsBuild.map { it.dir('generated') })
+    inputs.files(fileTree(engine) {
+        include 'jiyue_tts.c', 'sg_*.c', 'tx_*.c', 'x40_*.c', '*.h', 'compile.sh'
+    })
+    inputs.property('host', System.getProperty('os.name') + '/' + System.getProperty('os.arch'))
+    outputs.dir(ttsBuild.map { it.dir('android') })
+    outputs.dir(ttsBuild.map { it.dir('host') })
+    environment 'JAVA_HOME', System.getProperty('java.home')
+    commandLine 'bash', new File(engine, 'compile.sh'), ttsBuild.get().asFile
+}
 
 android {
     namespace 'com.jiyue.reader'
@@ -9,8 +31,8 @@ android {
         applicationId 'com.jiyue.reader'
         minSdk 26
         targetSdk 34
-        versionCode 14
-        versionName '0.4.9'
+        versionCode 15
+        versionName '0.5.0'
     }
 
     compileOptions {
@@ -18,13 +40,28 @@ android {
         targetCompatibility JavaVersion.VERSION_1_8
     }
 
+    sourceSets.main.jniLibs.srcDir(ttsBuild.map { it.dir('android') })
+    // AssetManager.openFd requires seekable, uncompressed files for mmap and MediaPlayer.
+    androidResources { noCompress += ['jys', 'jyx', 'jyt', 'wav'] }
+    packaging {
+        jniLibs {
+            useLegacyPackaging true
+            keepDebugSymbols += ['**/libjiyue_tts.so']
+        }
+    }
+
     testOptions {
         unitTests.includeAndroidResources = true
         unitTests.all {
+            dependsOn ttsNative
+            inputs.dir(ttsBuild.map { it.dir('host') }).withPropertyName('hostTts')
+            systemProperty 'java.library.path', ttsBuild.get().dir('host').asFile.absolutePath
             systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
         }
     }
 }
+
+tasks.named('preBuild').configure { dependsOn ttsNative }
 
 dependencies {
     implementation 'org.jsoup:jsoup:1.21.2'

@@ -7,12 +7,21 @@ final class ReadAloudState {
     final Phase phase;
     final String bookId, bookTitle, chapterTitle, sentence, message;
     final int chapter, chapterCount, offset;
+    // The actual loaded text length. An online book's index only has chapter weights.
+    final int textLength;
     final float speed;
     final boolean voiceMissing;
 
     ReadAloudState(Phase phase, String bookId, String bookTitle, String chapterTitle,
                    String sentence, String message, int chapter, int chapterCount, int offset,
                    float speed, boolean voiceMissing) {
+        this(phase, bookId, bookTitle, chapterTitle, sentence, message, chapter, chapterCount,
+                offset, speed, voiceMissing, 0);
+    }
+
+    ReadAloudState(Phase phase, String bookId, String bookTitle, String chapterTitle,
+                   String sentence, String message, int chapter, int chapterCount, int offset,
+                   float speed, boolean voiceMissing, int textLength) {
         this.phase = phase;
         this.bookId = bookId == null ? "" : bookId;
         this.bookTitle = bookTitle == null ? "" : bookTitle;
@@ -22,6 +31,7 @@ final class ReadAloudState {
         this.chapter = chapter;
         this.chapterCount = chapterCount;
         this.offset = offset;
+        this.textLength = textLength;
         this.speed = speed;
         this.voiceMissing = voiceMissing;
     }
@@ -45,7 +55,7 @@ final class ReadAloudState {
 
     ReadAloudState withSpeed(float value) {
         return new ReadAloudState(phase, bookId, bookTitle, chapterTitle, sentence, message,
-                chapter, chapterCount, offset, value, voiceMissing);
+                chapter, chapterCount, offset, value, voiceMissing, textLength);
     }
 
     boolean isFor(String book) {

@@ -2,6 +2,8 @@ package com.jiyue.reader;
 
 import android.content.Context;
 import android.content.Intent;
+import android.media.MediaPlayer;
+import android.os.Handler;
 import android.os.Looper;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.Voice;
@@ -16,7 +18,9 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowMediaPlayer;
 import org.robolectric.shadows.ShadowTextToSpeech;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -25,10 +29,13 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.lang.reflect.Modifier;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -43,6 +50,7 @@ public class ReadAloudServiceTest {
 
     @Before public void setUp() throws Exception {
         app = RuntimeEnvironment.getApplication();
+        ReadAloudPreferences.saveSelectedVoice(app, ReadingVoice.SYSTEM);
         ShadowTextToSpeech.reset();
         StringBuilder idBuilder = new StringBuilder();
         for (int i = 0; i < 64; i++) idBuilder.append('d');
@@ -88,6 +96,93 @@ public class ReadAloudServiceTest {
         TextToSpeech tts = ShadowTextToSpeech.getLastTextToSpeechInstance();
         Shadows.shadowOf(tts).getOnInitListener().onInit(TextToSpeech.SUCCESS);
         Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test public void previewPlaysImmediatelyAndReplacesPreviousClipWithoutStartingTts() {
+        controller = Robolectric.buildService(ReadAloudService.class).create();
+        service = controller.get();
+        ShadowMediaPlayer.setMediaInfoProvider(source -> new ShadowMediaPlayer.MediaInfo(7000, 0));
+        List<Integer> completed = new ArrayList<>();
+        service.previewVoice(ReadingVoice.local(0), () -> completed.add(0));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        MediaPlayer first = ReflectionHelpers.getField(service, "preview");
+        assertTrue(first.isPlaying());
+        service.previewVoice(ReadingVoice.local(9), () -> completed.add(9));
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        MediaPlayer second = ReflectionHelpers.getField(service, "preview");
+        assertTrue(second.isPlaying());
+        assertEquals(Collections.singletonList(0), completed);
+        Shadows.shadowOf(second).invokeCompletionListener();
+        assertEquals(java.util.Arrays.asList(0, 9), completed);
+        assertNull(ReflectionHelpers.getField(service, "preview"));
+        assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance());
+        assertEquals(ReadingVoice.SYSTEM, ReadAloudPreferences.selectedVoice(app));
+    }
+
+    @Test public void embeddedReadingResumesWithSelectedVoiceAndSpeedWithoutSystemTts() throws Exception {
+        ReadAloudPreferences.saveSelectedVoice(app, ReadingVoice.local(0));
+        controller = Robolectric.buildService(ReadAloudService.class).create();
+        service = controller.get();
+        List<String> generated = new CopyOnWriteArrayList<>();
+        JiyueSpeech.Model model = new JiyueSpeech.Model() {
+            @Override public boolean generate(String text, int sid, float rate, JiyueTts.Sink sink) {
+                generated.add(text + sid + "/" + rate);
+                return sink.onPcm(new short[] { 100, 200 }, 0, text.length());
+            }
+            @Override public void release() {}
+        };
+        AtomicBoolean hold = new AtomicBoolean(true);
+        SpeechPcmPlayer player = new SpeechPcmPlayer(rate -> new SpeechPcmPlayer.Output() {
+            boolean started;
+            @Override public int bufferFrames() { return 2; }
+            @Override public int write(short[] data, int offset, int count) { return count; }
+            @Override public void start() { started = true; }
+            @Override public long played() { return !started ? 0 : hold.get() ? 1 : 2; }
+            @Override public void close(boolean discard) {}
+        });
+        ReflectionHelpers.setField(service, "localSpeech",
+                new JiyueSpeech(new Handler(Looper.getMainLooper())::post, model, player));
+        List<ReadAloudState> states = new ArrayList<>();
+        service.addClient(states::add);
+        service.onStartCommand(startIntent(), 0, 1);
+        await(() -> states.get(states.size() - 1).phase == ReadAloudState.Phase.PLAYING);
+        assertEquals("第一句。0/1.0", generated.get(0));
+        service.pauseListening();
+        service.selectVoice(ReadingVoice.local(9));
+        service.setSpeed(1.5f);
+        assertEquals(ReadAloudState.Phase.PAUSED, states.get(states.size() - 1).phase);
+        hold.set(false);
+        service.resumeListening();
+        await(() -> states.get(states.size() - 1).phase == ReadAloudState.Phase.FINISHED);
+        assertEquals("第一句。9/1.5", generated.get(generated.size() - 2));
+        assertEquals("第二句！9/1.5", generated.get(generated.size() - 1));
+        assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance());
+        assertTrue(new Library(app).listenBookmark(book.id).finished);
+    }
+
+    @Test public void localModelFailureKeepsCurrentPositionWithoutStartingSystemTts() throws Exception {
+        ReadAloudPreferences.saveSelectedVoice(app, ReadingVoice.local(8));
+        controller = Robolectric.buildService(ReadAloudService.class).create();
+        service = controller.get();
+        JiyueSpeech.Model unavailable = new JiyueSpeech.Model() {
+            @Override public boolean generate(String text, int sid, float rate, JiyueTts.Sink sink) {
+                throw new UnsatisfiedLinkError("Missing local engine");
+            }
+            @Override public void release() {}
+        };
+        ReflectionHelpers.setField(service, "localSpeech",
+                new JiyueSpeech(new Handler(Looper.getMainLooper())::post, unavailable,
+                        new SpeechPcmPlayer(rate -> { throw new AssertionError("No audio expected"); })));
+        List<ReadAloudState> states = new ArrayList<>();
+        service.addClient(states::add);
+        service.onStartCommand(startIntent(), 0, 1);
+        await(() -> states.get(states.size() - 1).phase == ReadAloudState.Phase.ERROR);
+        assertTrue(states.get(states.size() - 1).message.contains("内置语音"));
+        assertEquals(ReadingVoice.local(8), ReadAloudPreferences.selectedVoice(app));
+        assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance());
+        Library.ListenBookmark bookmark = new Library(app).listenBookmark(book.id);
+        assertEquals(0, bookmark.offset);
+        assertFalse(bookmark.finished);
     }
 
     @Test public void serviceReportsMissingOfflineChineseVoiceAndKeepsBookmark() throws Exception {

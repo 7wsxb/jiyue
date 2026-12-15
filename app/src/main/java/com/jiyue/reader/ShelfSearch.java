@@ -52,11 +52,18 @@ final class ShelfSearch {
     }
 
     void cancel() {
+        stopKeepingResults();
+        query = status = "";
+        report = new NovelSearch.Report();
+    }
+
+    void stopKeepingResults() {
         generation++;
         if (worker != null) worker.interrupt();
         worker = null;
-        query = status = "";
-        report = new NovelSearch.Report();
+        if (!query.isEmpty() && report.completed < report.attempted) {
+            status = report.hits.isEmpty() ? "搜索已停止" : "找到 " + report.hits.size() + " 条结果";
+        }
     }
 
     private void finish(long request, NovelSearch.Report snapshot, String message) {

@@ -1,0 +1,36 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'com.jiyue.reader'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.jiyue.reader.offlinepreview'
+        minSdk 26
+        targetSdk 34
+        versionCode 3
+        versionName '0.3-offline'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    androidResources { noCompress += ['jys', 'jyx', 'jyt', 'wav'] }
+    packaging { jniLibs {
+        useLegacyPackaging true
+        keepDebugSymbols += ['**/libjiyue_tts.so']
+    } }
+    testOptions {
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            systemProperty 'java.library.path', rootProject.file('../host').absolutePath
+            inputs.dir(rootProject.file('../host')).withPropertyName('hostTts')
+            systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+        }
+    }
+}
+
+dependencies {
+    implementation 'org.jsoup:jsoup:1.21.2'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
+}

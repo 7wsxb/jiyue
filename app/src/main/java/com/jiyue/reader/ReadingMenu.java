@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -21,11 +22,16 @@ import java.text.NumberFormat;
 
 /** Full-size touch layer; the book's viewport and scroll position stay independent of its controls. */
 final class ReadingMenu extends FrameLayout {
+    static final int BAR_HEIGHT_DP = 52 + 54;
+
     interface Callbacks {
         void onShelf();
         void onDismiss();
         void onContents();
         void onListen();
+        void onListenHere();
+        void onListenPosition();
+        void onSeekPreview(boolean showing);
         void onNight();
         void onSettings();
         void onStep(int direction);
@@ -48,7 +54,9 @@ final class ReadingMenu extends FrameLayout {
     private final TextView percentage;
     private final LinearLayout preview;
     private final LinearLayout directory;
-    private final LinearLayout listen;
+    private final ImageButton listen;
+    private final LinearLayout listening;
+    private boolean listeningToBook;
     private final LinearLayout nightMode;
     private final LinearLayout settings;
     private final NumberFormat percentFormat = NumberFormat.getPercentInstance();
@@ -109,17 +117,37 @@ final class ReadingMenu extends FrameLayout {
         tools = Ui.row(context);
         tools.setPadding(dp(8), 0, dp(8), 0);
         directory = actionButton("目录", R.drawable.reader_directory, actions::onContents);
-        listen = actionButton("听书", R.drawable.reader_listen, actions::onListen);
         nightMode = actionButton("夜间", R.drawable.reader_night, actions::onNight);
         settings = actionButton("设置", R.drawable.reader_settings, actions::onSettings);
         addTool(directory);
-        addTool(listen);
         addTool(nightMode);
         addTool(settings);
         bottomBar.addView(tools, Ui.MATCH, dp(54));
         LayoutParams bottomPlacement = new LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM);
         bottomPlacement.topMargin = dp(44);
         addView(bottomBar, bottomPlacement);
+
+        listen = new ImageButton(context);
+        listen.setImageResource(R.drawable.reader_listen);
+        listen.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        Ui.pad(listen, 10, 10);
+        listen.setStateListAnimator(null);
+        listen.setContentDescription("听书");
+        listen.setOnClickListener(v -> actions.onListen());
+        LayoutParams entry = new LayoutParams(dp(48), dp(48), Gravity.BOTTOM | Gravity.END);
+        entry.setMarginEnd(dp(16));
+        entry.bottomMargin = dp(BAR_HEIGHT_DP + 13);
+        addView(listen, entry);
+
+        listening = Ui.row(context);
+        listening.addView(listenShortcut("去朗读页", actions::onListenPosition), Ui.WRAP, dp(32));
+        Ui.gap(listening, 12);
+        listening.addView(listenShortcut("从本页读", actions::onListenHere), Ui.WRAP, dp(32));
+        LayoutParams shortcuts = new LayoutParams(Ui.WRAP, dp(32), Gravity.BOTTOM | Gravity.END);
+        shortcuts.setMarginEnd(dp(16));
+        shortcuts.bottomMargin = dp(BAR_HEIGHT_DP + 20);
+        listening.setVisibility(GONE);
+        addView(listening, shortcuts);
 
         preview = Ui.column(context);
         preview.setGravity(Gravity.CENTER);
@@ -134,7 +162,7 @@ final class ReadingMenu extends FrameLayout {
         preview.addView(chapterTitle, Ui.MATCH, Ui.WRAP);
         preview.addView(percentage, Ui.MATCH, Ui.WRAP);
         LayoutParams previewPlacement = new LayoutParams(Ui.MATCH, dp(52), Gravity.BOTTOM);
-        previewPlacement.setMargins(dp(16), 0, dp(16), dp(52 + 54 + 16));
+        previewPlacement.setMargins(dp(16), 0, dp(16), dp(BAR_HEIGHT_DP + 16));
         preview.setVisibility(GONE);
         addView(preview, previewPlacement);
         percentFormat.setMaximumFractionDigits(1);
@@ -142,6 +170,8 @@ final class ReadingMenu extends FrameLayout {
         progress.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar bar) {
                 tracking = true;
+                updateListeningControls();
+                actions.onSeekPreview(true);
                 showPreview(bar.getProgress());
             }
             @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
@@ -152,6 +182,8 @@ final class ReadingMenu extends FrameLayout {
             @Override public void onStopTrackingTouch(SeekBar bar) {
                 tracking = false;
                 preview.setVisibility(GONE);
+                updateListeningControls();
+                actions.onSeekPreview(false);
                 if (cancelSeek) bar.setProgress(Math.round(savedFraction * bar.getMax()));
                 else actions.onSeek(bar.getProgress() / (float) bar.getMax());
             }
@@ -174,6 +206,40 @@ final class ReadingMenu extends FrameLayout {
         navigation.setVisibility(panel == null ? VISIBLE : GONE);
         tools.setVisibility(panel != null && secondary ? GONE : VISIBLE);
         preview.setVisibility(GONE);
+        updateListeningControls();
+    }
+
+    void setListeningToBook(boolean active) {
+        listeningToBook = active;
+        updateListeningControls();
+    }
+
+    private void updateListeningControls() {
+        boolean show = settingsPanel == null && !tracking;
+        listen.setVisibility(show && !listeningToBook ? VISIBLE : GONE);
+        listening.setVisibility(show && listeningToBook ? VISIBLE : GONE);
+    }
+
+    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        // Leave the mini player on the left. Stack the shortcuts above it on narrow screens.
+        if (listening.getVisibility() == VISIBLE) {
+            int room = getWidth() - getPaddingLeft() - getPaddingRight();
+            boolean stack = room < dp(ReadAloudFloat.WIDTH_DP + 12 + 8 + 16) + listening.getWidth();
+            listening.setTranslationY(stack ? -dp(56) : 0);
+        }
+    }
+
+    private TextView listenShortcut(String title, Runnable action) {
+        TextView button = Ui.text(getContext(), title, 14, Color.WHITE);
+        if (button.getTextSize() > dp(18)) button.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+        button.setSingleLine();
+        button.setIncludeFontPadding(false);
+        button.setGravity(Gravity.CENTER);
+        Ui.pad(button, 10, 0);
+        button.setFocusable(true);
+        button.setOnClickListener(v -> action.run());
+        return button;
     }
 
     void setPosition(int chapter, float bookFraction) {
@@ -208,7 +274,13 @@ final class ReadingMenu extends FrameLayout {
         ((TextView) nightMode.getChildAt(1)).setText(night ? "日间" : "夜间");
         ((ImageView) nightMode.getChildAt(0)).setImageResource(night ? R.drawable.reader_day : R.drawable.reader_night);
         nightMode.setContentDescription(night ? "日间模式" : "夜间模式");
-        for (LinearLayout item : new LinearLayout[]{previous, next, directory, listen, nightMode, settings}) {
+        // Dark grey base with the reader tint at 20% opacity.
+        int fill = night ? 0xFF666666 : 0xFF616161;
+        for (View button : new View[]{listen, listening.getChildAt(0), listening.getChildAt(2)}) {
+            button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF),
+                    Ui.surface(getContext(), fill, 24), null));
+        }
+        for (LinearLayout item : new LinearLayout[]{previous, next, directory, nightMode, settings}) {
             for (int i = 0; i < item.getChildCount(); i++) {
                 View child = item.getChildAt(i);
                 if (child instanceof TextView) ((TextView) child).setTextColor(secondary);

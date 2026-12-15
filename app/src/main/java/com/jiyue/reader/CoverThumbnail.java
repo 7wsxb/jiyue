@@ -14,29 +14,33 @@ final class CoverThumbnail {
 
     static File file(File directory) { return new File(directory, "cover.webp"); }
 
-    @SuppressWarnings("deprecation") // WEBP is available on all supported Android versions.
-    static void write(File directory, byte[] bytes) throws IOException {
+    static Bitmap decode(byte[] bytes) {
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
         int width = options.outWidth, height = options.outHeight;
         if (width < 1 || height < 1 || width > 16384 || height > 16384
-                || (long) width * height > 64_000_000) return;
+                || (long) width * height > 64_000_000) return null;
 
         int edge = Math.max(width, height);
         options.inSampleSize = 1;
         while (edge / options.inSampleSize >= 2 * MAX_EDGE) options.inSampleSize *= 2;
         options.inJustDecodeBounds = false;
         Bitmap source = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
-        if (source == null) return;
-        Bitmap thumb = source;
+        if (source == null || edge <= MAX_EDGE) return source;
+        float scale = MAX_EDGE / (float) edge;
+        Bitmap thumb = Bitmap.createScaledBitmap(source, Math.max(1, Math.round(width * scale)),
+                Math.max(1, Math.round(height * scale)), true);
+        if (thumb != source) source.recycle();
+        return thumb;
+    }
+
+    @SuppressWarnings("deprecation") // WEBP is available on all supported Android versions.
+    static void write(File directory, byte[] bytes) throws IOException {
+        Bitmap thumb = decode(bytes);
+        if (thumb == null) return;
         File temp = null;
         try {
-            if (edge > MAX_EDGE) {
-                float scale = MAX_EDGE / (float) edge;
-                thumb = Bitmap.createScaledBitmap(source, Math.max(1, Math.round(width * scale)),
-                        Math.max(1, Math.round(height * scale)), true);
-            }
             temp = File.createTempFile("cover-", ".tmp", directory);
             try (FileOutputStream out = new FileOutputStream(temp)) {
                 if (!thumb.compress(Bitmap.CompressFormat.WEBP, 86, out)) return;
@@ -46,8 +50,7 @@ final class CoverThumbnail {
                     StandardCopyOption.REPLACE_EXISTING);
         } finally {
             if (temp != null) temp.delete();
-            if (thumb != source) thumb.recycle();
-            source.recycle();
+            thumb.recycle();
         }
     }
 }

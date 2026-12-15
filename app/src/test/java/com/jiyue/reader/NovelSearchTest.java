@@ -15,10 +15,12 @@ import org.robolectric.annotation.Config;
 
 import java.io.IOException;
 import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -199,12 +201,149 @@ public class NovelSearchTest {
         NovelSearch.Source source = bundled("so-2");
         Document page = Jsoup.parse("<meta property='og:novel:book_name' content='山海记'>"
                 + "<meta property='og:novel:author' content='林青'>"
+                + "<meta property='og:novel:category' content='奇幻'>"
+                + "<meta property='og:novel:status' content='已完结'>"
+                + "<meta property='og:novel:word_count' content='123456'>"
+                + "<meta property='og:image' content='/covers/7.jpg'>"
+                + "<meta property='og:description' content='旅人从海边一路来到山脚。'>"
                 + "<link rel='canonical' href='/7/'>", source.baseUrl + "search.html");
         NovelSearch.Hit hit = new NovelSearch().parse(source, page, "山海记").get(0);
         assertEquals("山海记", hit.title);
         assertEquals("林青", hit.author);
+        assertEquals("奇幻", hit.category);
+        assertEquals("已完结", hit.status);
+        assertEquals("123456字", hit.wordCount);
+        assertEquals(source.baseUrl + "covers/7.jpg", hit.coverUrl);
+        assertEquals("旅人从海边一路来到山脚。", hit.intro);
         assertTrue(new NovelSearch().parse(source, page, "另一部书").isEmpty());
         assertEquals(source.baseUrl + "7/", hit.url);
+    }
+
+    @Test public void searchIntroIsScopedToEachResultAndIsOptional() throws Exception {
+        NovelSearch.Source source = bundled("so-10");
+        source.rule.getJSONObject("search").put("intro", ".summary");
+        String rows = row("山海记", "林青", 1).replace("</li>", "<p class='summary'>翻山过海。</p></li>")
+                + row("山海续记", "林青", 2);
+        Document page = Jsoup.parse("<div class=menu><div><ul>" + rows + "</ul></div></div>", source.baseUrl);
+        List<NovelSearch.Hit> hits = new NovelSearch().parse(source, page, "山海");
+        assertEquals("翻山过海。", hits.get(0).intro);
+        assertEquals("", hits.get(1).intro);
+    }
+
+    @Test public void bundledMetadataRulesReturnOnlyFieldsProvidedForEachBook() throws Exception {
+        NovelSearch.Source source = bundled("so-2").withBaseUrl("https://mirror.example/books/", true);
+        String row = "<dl><dt><a href='/42/'><img src='/loading.gif' data-original='/cover/42.jpg'></a></dt>"
+                + "<dd><h3><a href='/42/'>山海记</a></h3></dd><dd><span>作者：林青</span>"
+                + "<span>状态：连载中</span><span>分类：【仙侠】</span><span>字数：145.6万字</span></dd></dl>";
+        Document page = Jsoup.parse("<div id=sitembox>" + row
+                + row.replace("/42/", "/43/").replace("山海记", "山海记续")
+                        .replace("连载中", "未知").replace("【仙侠】", "--")
+                        .replace("145.6万字", "0.0万字")
+                        .replace("/cover/42.jpg", "https://other.example/43.jpg")
+                + "</div>", source.baseUrl + "search.html");
+        List<NovelSearch.Hit> hits = new NovelSearch().parse(source, page, "山海记");
+        assertEquals(2, hits.size());
+        assertEquals("仙侠", hits.get(0).category);
+        assertEquals("连载中", hits.get(0).status);
+        assertEquals("145.6万字", hits.get(0).wordCount);
+        assertEquals(source.baseUrl + "cover/42.jpg", hits.get(0).coverUrl);
+        assertEquals("", hits.get(1).category);
+        assertEquals("", hits.get(1).status);
+        assertEquals("", hits.get(1).wordCount);
+        assertEquals("", hits.get(1).coverUrl);
+    }
+
+    @Test public void importedRuleCanSelectTheCoverAndUseSemanticFieldsInItsOwnRow() throws Exception {
+        NovelSearch.Source source = bundled("so-10");
+        source.rule.getJSONObject("search").put("coverUrl", ".jacket@src");
+        String rows = row("山海记", "林青", 1).replace("</li>",
+                "<img class=jacket src='/cover/1.jpg' data-original='/different.jpg'>"
+                        + "<span itemprop=genre>玄幻</span><span class=book-status>已完本</span>"
+                        + "<p class=book-desc>山川与海相逢。</p></li>")
+                + row("[仙侠]山海记续", "林青", 2).replace("</li>",
+                        "<p>这是一部已完结的仙侠小说。</p><img src='/logo.png'></li>");
+        Document page = Jsoup.parse("<div class=menu><div><ul>" + rows + "</ul></div></div>", source.baseUrl);
+        List<NovelSearch.Hit> hits = new NovelSearch().parse(source, page, "山海记");
+        assertEquals("玄幻", hits.get(0).category);
+        assertEquals("已完本", hits.get(0).status);
+        assertEquals(source.baseUrl + "cover/1.jpg", hits.get(0).coverUrl);
+        assertEquals("山川与海相逢。", hits.get(0).intro);
+        assertEquals("", hits.get(1).category);
+        assertEquals("", hits.get(1).status);
+        assertEquals("", hits.get(1).coverUrl);
+    }
+
+    @Test public void resultReadsTheSynopsisInEachBookRowAndOnlyRequestsItsDetailWhenMissing() throws Exception {
+        NovelSearch.Source source = bundled("so-10");
+        source.rule.getJSONObject("search").put("result", ".bl-info").put("bookName", "h3 a");
+        Document page = Jsoup.parse("<div class=bl-info><h3><a href='/book/1/'>山海记</a></h3>"
+                + "<div class=bl-desc>两位旅人出发了。</div></div>"
+                + "<div class=bl-info><h3><a href='/book/2/'>山海记续</a></h3>"
+                + "<div class=bl-chapter>最新章节：访山</div></div>"
+                + "<div class=bl-info><h3><a href='/book/3/'>山海记外传</a></h3></div>", source.baseUrl);
+        List<String> requests = new ArrayList<>();
+        NovelSearch web = new NovelSearch() {
+            @Override Document get(Source selected, String url) {
+                requests.add(url);
+                return Jsoup.parse(url.endsWith("/2/") ? "<div class=bookintro>石桥后还有一座山。</div>"
+                        : "<a href='/chapter/1/'>第一章</a>", url);
+            }
+        };
+        List<NovelSearch.Hit> hits = web.parse(source, page, "山海记");
+        assertEquals("两位旅人出发了。", web.resultIntro(hits.get(0)));
+        assertTrue(requests.isEmpty());
+        assertEquals("石桥后还有一座山。", web.resultIntro(hits.get(1)));
+        assertEquals("", web.resultIntro(hits.get(2)));
+        assertEquals(Arrays.asList(hits.get(1).url, hits.get(2).url), requests);
+    }
+
+    @Test public void textColumnCanUseAdjacentCoverLinkedToTheSameBook() throws Exception {
+        NovelSearch.Source source = bundled("so-10");
+        source.rule.getJSONObject("search").put("result", ".bookinfo");
+        String rows = "<div><a href='/1/'><img src='/images/1.jpg'></a>"
+                + "<div class='bookinfo'><span class=name><a href='/1/'>山海记</a></span></div></div>"
+                + "<div><a href='/unrelated/'><img src='/images/other.jpg'></a>"
+                + "<div class='bookinfo'><span class=name><a href='/2/'>山海记续</a></span></div></div>";
+        List<NovelSearch.Hit> hits = new NovelSearch().parse(source, Jsoup.parse(rows, source.baseUrl), "山海");
+        assertEquals(source.baseUrl + "images/1.jpg", hits.get(0).coverUrl);
+        assertEquals("", hits.get(1).coverUrl);
+    }
+
+    @Test public void abbreviatedResultCanReadTheFullSynopsisWithoutFollowingChapterLinks() throws Exception {
+        NovelSearch.Source source = bundled("so-10");
+        String teaser = "船从渡口出发...";
+        NovelSearch.Hit book = new NovelSearch.Hit(source, "山海记", "林舟", source.baseUrl + "book/1/", "", teaser);
+        NovelSearch.Hit missing = new NovelSearch.Hit(source, "山海记续", "林舟", source.baseUrl + "book/2/", "", teaser);
+        List<String> requests = new ArrayList<>();
+        NovelSearch web = new NovelSearch() {
+            @Override Document get(Source selected, String url) {
+                requests.add(url);
+                String detail = url.equals(book.url)
+                        ? "<div class=book-intro><h3>《山海记》简介</h3><p>船从渡口出发，去寻找失落的星图。</p></div>" : "";
+                return Jsoup.parse(detail + "<a href='/chapter/1/'>第一章</a>", url);
+            }
+        };
+        assertEquals(teaser, web.resultIntro(book));
+        assertTrue(requests.isEmpty());
+        assertTrue(NovelSearch.abbreviatedIntro(teaser));
+        assertTrue(NovelSearch.abbreviatedIntro("船从渡口出发……"));
+        assertFalse(NovelSearch.abbreviatedIntro("船从渡口出发。"));
+        assertEquals("船从渡口出发，去寻找失落的星图。", web.detailIntro(book));
+        assertEquals("", web.detailIntro(missing));
+        assertEquals(Arrays.asList(book.url, missing.url), requests);
+    }
+
+    @Test public void wordCountUsesOnlyANumberFromABookMetadataField() throws Exception {
+        NovelSearch.Source source = bundled("so-2");
+        source.rule.getJSONObject("book").put("wordCount", ".length");
+        String detail = "<meta property='og:novel:book_name' content='山海记'><span class='length'>%s</span>"
+                + "<p>书中提及一部一百万字的小说。</p>";
+        for (String[] example : new String[][] {
+                {"作品字数：２.３万", "2.3万字"}, {"15,200 字", "15,200字"}, {"暂无", ""}, {"12章", ""}, {"", ""}
+        }) {
+            Document page = Jsoup.parse(detail.replace("%s", example[0]), source.baseUrl + "7/");
+            assertEquals(example[0], example[1], new NovelSearch().parse(source, page, "山海").get(0).wordCount);
+        }
     }
 
     @Test public void aFinishedSourceIsPublishedBeforeASlowSourceInAnIndependentSnapshot() throws Exception {
@@ -313,6 +452,42 @@ public class NovelSearchTest {
         assertEquals("读取响应超时", second.failure);
     }
 
+    @Test public void bundledCatalogIncludesTheHundredSourcePackWithStableImportIds() {
+        List<NovelSearch.Source> sources = NovelSearch.loadSources(context);
+        assertEquals(103, sources.size());
+        assertEquals("so-2", sources.get(0).id);
+        assertEquals("so-10", sources.get(1).id);
+        assertEquals("so-5", sources.get(2).id);
+        assertEquals(103, sources.stream().map(source -> source.defaultUrl).distinct().count());
+        assertEquals(81, sources.stream().filter(source -> source.enabled).count());
+        for (NovelSearch.Source source : sources.subList(3, sources.size())) {
+            UUID oldImportId = UUID.nameUUIDFromBytes(source.defaultUrl.getBytes(StandardCharsets.UTF_8));
+            assertEquals(source.name, "import-" + oldImportId, source.id);
+        }
+    }
+
+    @Test public void previouslyImportedPackSourceAppearsOnceWithItsSavedRuleAndMirror() throws Exception {
+        String url = "https://www.q2zw.com/";
+        String id = "import-bffaea77-5306-33dc-bdf5-3c1abc05e96b";
+        JSONObject rule = new JSONObject(bundled(id).rule.toString()).put("name", "我的趣书网");
+        rule.remove("id");
+        rule.getJSONObject("search").put("result", ".saved-result");
+        JSONObject entry = new JSONObject().put("id", id).put("name", "我的趣书网").put("url", url)
+                .put("enabled", true).put("rule", rule);
+        context.getSharedPreferences("novel-sources", Context.MODE_PRIVATE).edit()
+                .putString("imported.rules", new JSONArray().put(entry).toString())
+                .putString(id + ".url", "https://mirror.example/").putBoolean(id + ".enabled", false).apply();
+
+        List<NovelSearch.Source> upgraded = NovelSearch.loadSources(context);
+        assertEquals(103, upgraded.size());
+        assertEquals(1, upgraded.stream().filter(source -> url.equals(source.defaultUrl)).count());
+        NovelSearch.Source saved = upgraded.stream().filter(source -> id.equals(source.id)).findFirst().get();
+        assertEquals("我的趣书网", saved.name);
+        assertEquals(".saved-result", saved.rule.getJSONObject("search").getString("result"));
+        assertEquals("https://mirror.example/", saved.baseUrl);
+        assertFalse(saved.enabled);
+    }
+
     @Test public void sourcePreferencesPersistAndCanRestoreDefaults() {
         NovelSearch.Source source = bundled("so-10");
         NovelSearch.saveSource(context, source, "https://mirror.example", false);
@@ -351,7 +526,8 @@ public class NovelSearchTest {
     }
 
     @Test public void deletingAllSourcesLeavesAnEmptyCatalogAndMakesNoRequests() throws Exception {
-        for (NovelSearch.Source source : NovelSearch.loadSources(context)) NovelSearch.deleteSource(context, source);
+        SourceCatalog catalog = new SourceCatalog(context);
+        for (NovelSearch.Source source : catalog.visible()) catalog.delete(source.id);
         List<NovelSearch.Source> remaining = NovelSearch.loadSources(context);
         assertTrue(remaining.isEmpty());
         NovelSearch.Report report = new NovelSearch().aggregate(remaining, "三国演义");

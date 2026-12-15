@@ -8,10 +8,12 @@ import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
+import org.jsoup.select.Selector;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
@@ -66,6 +68,31 @@ class NovelSearch {
                     + "(?:暂无|没有|无)\\s*(?:搜索结果|相关(?:书籍|作品|小说|记录|结果)|符合条件的(?:书籍|记录|作品))|"
                     + "共\\s*0\\s*(?:条记录|条结果|本书)|\\bno (?:results|records)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern THROTTLED = Pattern.compile("(搜索|查询|请求|访问)(过于频繁|太频繁)|两次搜索.{0,12}间隔|请.{0,4}不要在短时间内.{0,8}搜索|too many requests", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PROMOTION = Pattern.compile(
+            "最新章[节節]|章[节節]列表|(?:在线|在線|全文|免费|免費)(?:在线|在線)?(?:阅读|閱讀)|无弹窗|無彈窗|全文下载|txt下载",
+            Pattern.CASE_INSENSITIVE);
+    private static final String CATEGORY_NODES = "[itemprop=genre], .book-category, .category, .genre";
+    private static final String STATUS_NODES = ".book-status, .book-state, .status";
+    private static final String WORD_COUNT_NODES = "[itemprop=wordCount], .word-count, .wordcount, .book-word-count";
+    private static final String INTRO_NODES = "[itemprop=description], #intro, #bookIntro, .book-intro, .book-introduction, .intro, .book-summary, .book-desc";
+    private static final String RESULT_INTRO_NODES = INTRO_NODES + ", .bl-desc, .book_des, .hot_des, .abstract, .intro_line, "
+            + ".bookinfo .update:matches(^(?:内容|作品)?简介\\s*[:：])";
+    private static final String DETAIL_INTRO_NODES = INTRO_NODES + ", .bookintro, .bookinfo_intro, .intro_info, "
+            + ".jianjie, .m-summary, #m_desc";
+    private static final String COVER_NODES = "[itemprop=image], img.cover, .cover img, img.book-cover, .book-cover img, #bookimg img, #fmimg img";
+    private static final Pattern METADATA_LABEL = Pattern.compile("^(?:小说|作品|书籍|连载|更新)?(?:分类|类别|类型|状态)\\s*[:：]\\s*");
+    private static final Pattern MISSING_METADATA = Pattern.compile(
+            "[\\s\\p{Pd}_/…·.]*|(?:暂无|尚无|没有|未知|不详|未提供|未填写|无)(?:分类|类别|类型|状态|信息|数据)?|未分类|分类|类别|类型|状态|unknown|null|none|n/?a|[0-9]+",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern METADATA_BRACKETS = Pattern.compile("^[【\\[［](.*)[】\\]］]$");
+    private static final Pattern WORD_COUNT = Pattern.compile(
+            "^(?:(?:总|作品|小说)?字数\\s*:?\\s*)?((?=[0-9,.]*[1-9])(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?)"
+                    + "\\s*((?:[十百千]?[万萬亿億]|[十百千])?)\\s*字?$");
+    private static final Pattern IMAGE_ATTRIBUTE = Pattern.compile("@(src|data-original|data-src|data-lazy-src|content)$");
+    private static final Pattern PLACEHOLDER_IMAGE = Pattern.compile(
+            "(?:^|/)(?:no[-_]?cover|no[-_]?image|loading|placeholder|blank|spacer)\\.\\w+(?:[?#].*)?$",
+            Pattern.CASE_INSENSITIVE);
+    private static final String[] IMAGE_ATTRIBUTES = {"data-original", "data-src", "data-lazy-src", "src", "content"};
 
     NovelSearch() {
         this(TimeUnit.SECONDS.toMillis(20));
@@ -109,13 +136,37 @@ class NovelSearch {
         final String author;
         final String url;
         final String latest;
+        final String intro;
+        final String category;
+        final String status;
+        final String coverUrl;
+        final String wordCount;
 
         Hit(Source source, String title, String author, String url, String latest) {
+            this(source, title, author, url, latest, "");
+        }
+
+        Hit(Source source, String title, String author, String url, String latest, String intro) {
+            this(source, title, author, url, latest, intro, "", "", "");
+        }
+
+        Hit(Source source, String title, String author, String url, String latest, String intro,
+                String category, String status, String coverUrl) {
+            this(source, title, author, url, latest, intro, category, status, coverUrl, "");
+        }
+
+        Hit(Source source, String title, String author, String url, String latest, String intro,
+                String category, String status, String coverUrl, String wordCount) {
             this.source = source;
             this.title = title;
             this.author = author;
             this.url = url;
             this.latest = latest;
+            this.intro = intro;
+            this.category = category;
+            this.status = status;
+            this.coverUrl = coverUrl;
+            this.wordCount = wordCount;
         }
     }
 
@@ -363,7 +414,13 @@ class NovelSearch {
             }
             if (!seen.add(url)) continue;
             String author = field(row, rule.optString("author")).replaceFirst("^\\s*(?:作者|作家)\\s*[：:]\\s*", "");
-            Hit hit = new Hit(source, title.text(), author, url, field(row, rule.optString("latestChapter")));
+            String intro = introField(row, rule.optString("intro"), title.text());
+            Hit hit = new Hit(source, title.text(), author, url, field(row, rule.optString("latestChapter")),
+                    intro.isEmpty() ? introField(row, RESULT_INTRO_NODES, title.text()) : intro,
+                    metadata(row, rule.optString("category"), CATEGORY_NODES),
+                    metadata(row, rule.optString("status"), STATUS_NODES),
+                    coverUrl(source, doc.location(), row, rule, COVER_NODES, link.attr("href")),
+                    wordCount(row, rule.optString("wordCount"), WORD_COUNT_NODES));
             if (order.matches(hit)) result.add(hit);
         }
         if (seen.isEmpty()) {
@@ -375,8 +432,14 @@ class NovelSearch {
                         ? canonical.attr("href") : canonical.attr("content");
                 String author = field(doc, "meta[property='og:novel:author']");
                 String latest = field(doc, "meta[property='og:novel:latest_chapter_name'], meta[property='og:novel:lastest_chapter_name']");
+                JSONObject book = source.rule.optJSONObject("book");
                 Hit direct = new Hit(source, name.attr("content").trim(), author,
-                        resolve(source, doc.location(), url), latest);
+                        resolve(source, doc.location(), url), latest, bookIntro(source, doc, name.attr("content")),
+                        metadata(doc, "meta[property=og:novel:category]", book == null ? "" : book.optString("category")),
+                        metadata(doc, "meta[property=og:novel:status]", book == null ? "" : book.optString("status")),
+                        coverUrl(source, doc.location(), doc, book, "meta[property=og:image], #bookimg img, #fmimg img", ""),
+                        wordCount(doc, "meta[property=og:novel:word_count], meta[property=og:novel:wordcount]",
+                                book == null ? "" : book.optString("wordCount"), "[itemprop=wordCount]"));
                 if (!direct.url.equals(source.baseUrl) && !direct.title.isEmpty()) {
                     if (order.matches(direct)) result.add(direct);
                     return result;
@@ -404,6 +467,115 @@ class NovelSearch {
         if (selector.isEmpty()) return "";
         Element field = row.selectFirst(selector);
         return field == null ? "" : field.hasAttr("content") ? field.attr("content").trim() : field.text();
+    }
+
+    private static Elements optionalNodes(Element root, String selector) {
+        if (!selector.isEmpty()) {
+            try {
+                return root.select(selector);
+            } catch (Selector.SelectorParseException ignored) {
+                // Optional metadata can use a selector unsupported by this parser.
+            }
+        }
+        return new Elements();
+    }
+
+    private static String metadata(Element root, String... selectors) {
+        for (String selector : selectors) {
+            for (Element node : optionalNodes(root, selector)) {
+                String value = node.hasAttr("content") ? node.attr("content") : node.text();
+                value = METADATA_LABEL.matcher(value.trim()).replaceFirst("").trim();
+                value = METADATA_BRACKETS.matcher(value).replaceFirst("$1").trim();
+                if (!MISSING_METADATA.matcher(value).matches()) return value;
+            }
+        }
+        return "";
+    }
+
+    private static String wordCount(Element root, String... selectors) {
+        for (String selector : selectors) {
+            for (Element node : optionalNodes(root, selector)) {
+                String value = node.hasAttr("content") ? node.attr("content") : node.text();
+                Matcher match = WORD_COUNT.matcher(Normalizer.normalize(value, Normalizer.Form.NFKC).trim());
+                if (match.matches()) return match.group(1) + match.group(2) + "字";
+            }
+        }
+        return "";
+    }
+
+    private String coverUrl(Source source, String pageUrl, Element root, JSONObject rule, String fallback, String bookHref) {
+        String configured = rule == null ? "" : rule.optString("coverUrl", rule.optString("cover"));
+        for (String definition : new String[] {configured, fallback}) {
+            Matcher attribute = IMAGE_ATTRIBUTE.matcher(definition);
+            boolean explicit = attribute.find();
+            String selector = explicit ? definition.substring(0, attribute.start()) : definition;
+            String[] attrs = explicit ? new String[] {attribute.group(1)} : IMAGE_ATTRIBUTES;
+            for (Element node : optionalNodes(root, selector)) {
+                String url = imageUrl(source, pageUrl, node, attrs);
+                if (!url.isEmpty()) return url;
+            }
+        }
+        if (!bookHref.isEmpty()) {
+            // Some rules select the text column, with a linked cover immediately beside it.
+            for (Element region : new Element[] {root, root.previousElementSibling()}) {
+                if (region == null) continue;
+                for (Element img : region.select("a[href] img")) {
+                    Element anchor = img.closest("a[href]");
+                    if (anchor != null && bookHref.equals(anchor.attr("href"))) {
+                        String url = imageUrl(source, pageUrl, img, IMAGE_ATTRIBUTES);
+                        if (!url.isEmpty()) return url;
+                    }
+                }
+            }
+        }
+        return "";
+    }
+
+    private String imageUrl(Source source, String base, Element node, String[] attrs) {
+        for (String attr : attrs) {
+            String value = node.attr(attr).trim();
+            if (value.isEmpty() || value.startsWith("#") || MISSING_METADATA.matcher(value).matches()
+                    || PLACEHOLDER_IMAGE.matcher(value).find()) continue;
+            try {
+                return resolve(source, base, value);
+            } catch (IOException ignored) {
+                // Keep the same source and mirror constraints used for book links.
+            }
+        }
+        return "";
+    }
+
+    static String bookIntro(Source source, Document page, String title) {
+        JSONObject book = source.rule.optJSONObject("book");
+        String intro = book == null ? "" : introField(page, book.optString("intro"), title);
+        if (!intro.isEmpty()) return intro;
+        intro = introField(page, DETAIL_INTRO_NODES, title);
+        if (!intro.isEmpty()) return intro;
+        intro = introField(page, "meta[property=og:novel:description], meta[property=og:description]", title);
+        return intro.isEmpty() ? introField(page, "meta[name=description]", title) : intro;
+    }
+
+    private static String introField(Element root, String selector, String title) {
+        if (selector.isEmpty()) return "";
+        try {
+            for (Element node : root.select(selector)) {
+                if (node.selectFirst("h1, h2, h3, h4, h5, h6") != null) {
+                    node = node.clone();
+                    node.select("h1, h2, h3, h4, h5, h6").remove();
+                }
+                String text = node.hasAttr("content") ? node.attr("content") : node.text();
+                text = text.trim().replaceFirst("^(?:(?:内容|作品|小说|书籍)?简介|内容介绍)\\s*[：:]\\s*", "");
+                if (text.isEmpty() || text.matches("(?:暂无|尚无|没有|无)?(?:内容|作品|本书)?(?:简介|介绍|描述)?[。.…]*")) continue;
+                if (!PROMOTION.matcher(text).find()) return text;
+                // Keep a synopsis with a promotional footer, but skip metadata made up of search keywords.
+                for (String clause : text.replace(title, "").split("[，,、。！？!?；;\\n]")) {
+                    if (clause.trim().length() >= 8 && !PROMOTION.matcher(clause).find()) return text;
+                }
+            }
+        } catch (Selector.SelectorParseException ignored) {
+            // An optional intro rule must not prevent searching or reading the book.
+        }
+        return "";
     }
 
     private static final class SearchOrder implements Comparator<Hit> {
@@ -503,11 +675,40 @@ class NovelSearch {
                 && (a.getPort() == -1 ? 443 : a.getPort()) == (b.getPort() == -1 ? 443 : b.getPort());
     }
 
+    String resultIntro(Hit hit) throws IOException {
+        if (!hit.intro.isEmpty()) return hit.intro;
+        return detailIntro(hit);
+    }
+
+    static boolean abbreviatedIntro(String value) {
+        String text = value.trim();
+        return text.endsWith("...") || text.endsWith("…") || text.endsWith("⋯");
+    }
+
+    String detailIntro(Hit hit) throws IOException {
+        return bookIntro(hit.source, get(hit.source, hit.url), hit.title);
+    }
+
     Document get(Source source, String url) throws IOException {
         return request(source, "GET", resolve(source, source.baseUrl, url), "", "UTF-8");
     }
 
     Document request(Source source, String method, String url, String data, String encoding) throws IOException {
+        return request(source, method, url, data, encoding, "text/html,application/xhtml+xml",
+                (bytes, charset, location) -> Jsoup.parse(new ByteArrayInputStream(bytes), charset, location));
+    }
+
+    byte[] cover(Source source, String url) throws IOException {
+        return request(source, "GET", resolve(source, source.baseUrl, url), "", "UTF-8", "image/*",
+                (bytes, charset, location) -> bytes);
+    }
+
+    private interface Decoder<T> {
+        T decode(byte[] bytes, String charset, String location) throws IOException;
+    }
+
+    private <T> T request(Source source, String method, String url, String data, String encoding,
+                          String accept, Decoder<T> decoder) throws IOException {
         if (!method.equals("POST") && !method.equals("GET")) throw new IOException("不支持该书源请求方式");
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(sourceTimeoutMillis);
         for (int i = 0; i <= 4; i++) {
@@ -522,7 +723,7 @@ class NovelSearch {
                 connection.setInstanceFollowRedirects(false);
                 connection.setUseCaches(false);
                 connection.setRequestProperty("User-Agent", "JiYue/0.4 (Android reader)");
-                connection.setRequestProperty("Accept", "text/html,application/xhtml+xml");
+                connection.setRequestProperty("Accept", accept);
                 connection.setRequestMethod(method);
                 if (method.equals("POST")) {
                     byte[] body = data.getBytes(StandardCharsets.US_ASCII);
@@ -548,6 +749,7 @@ class NovelSearch {
                 }
                 if (status == 429) throw new IOException("书源返回 HTTP 429（请求过于频繁）");
                 if (status == 403) throw new IOException("书源返回 HTTP 403（拒绝访问）");
+                if (status == 404 || status == 410) throw new FileNotFoundException("书源返回 HTTP " + status);
                 if (status < 200 || status >= 300) throw new IOException("书源返回 HTTP " + status);
                 String type = connection.getContentType();
                 String charset = null;
@@ -569,7 +771,7 @@ class NovelSearch {
                     if (declaredLength >= 0 && bytes.length != declaredLength) {
                         throw new EOFException("书源页面未传输完整");
                     }
-                    return Jsoup.parse(new ByteArrayInputStream(bytes), charset, url);
+                    return decoder.decode(bytes, charset, url);
                 }
             } catch (UnknownHostException e) {
                 throw new IOException("无法解析书源地址，请检查网络或书源网址", e);

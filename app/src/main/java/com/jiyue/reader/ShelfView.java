@@ -46,6 +46,8 @@ final class ShelfView extends LinearLayout {
     interface OnlineActions {
         void search(String query);
         void cancelSearch();
+        default void read(NovelSearch.Hit hit) { download(hit); }
+        default void read(NovelSearch.Hit hit, List<NovelSearch.Hit> editions) { read(hit); }
         void download(NovelSearch.Hit hit);
     }
 
@@ -107,7 +109,8 @@ final class ShelfView extends LinearLayout {
         addView(content, new LayoutParams(Ui.MATCH, 0, 1));
         body = new FrameLayout(c);
         content.addView(body, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
-        online = new OnlineResultsView(c, appearance, actions::download);
+        online = new OnlineResultsView(c, appearance,
+                (OnlineResultsView.ReadAction) actions::read, actions::download);
         content.addView(online, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
         sources = new SourceManager(c, appearance, this::clearOnlineResults);
         management = new ShelfManagement(this, library, appearance, this::refreshGroupsAndBooks);
@@ -322,7 +325,7 @@ final class ShelfView extends LinearLayout {
     }
 
     void showOnlineResults(String term, NovelSearch.Report report, String status) {
-        if (searching && onlineMode && !submitted.isEmpty() && submitted.equals(term)) online.display(report, status);
+        if (searching && onlineMode && !submitted.isEmpty() && submitted.equals(term)) online.display(term, report, status);
     }
 
     boolean handleBack() {

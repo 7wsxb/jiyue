@@ -1,10 +1,18 @@
-极阅 0.4.0 使用的第三方组件
+极阅使用的第三方组件
 
-内置书源规则改编自 freeok/so-novel 1.11.0 的 bundle/rules/main.json。
+书海阁小说网、笔趣阁365 和笔趣阁22 的书源规则改编自 freeok/so-novel 1.11.0 的 bundle/rules/main.json。
 项目 https://github.com/freeok/so-novel/tree/v1.11.0
 许可证 GNU Affero General Public License v3.0，见同目录 so-novel-AGPL-3.0.txt。
 极阅于 2026-12-11 适配了 Android 的请求表单、可编辑站点地址和默认启停状态。
+其余 100 条规则来自极阅实测书源包，依据公开搜索表单、公开书源规则和站点页面适配。
 本版本的书源规则随安装包以 assets/novel-sources.json 提供。
 
 HTML 解析使用 jsoup 1.21.2（https://jsoup.org/）。
 jsoup 的 MIT 许可证随安装包保存于 META-INF/jsoup/LICENSE。
+
+离线听书
+
+内置的十个本地音色由极阅的 libjiyue_tts.so 合成。模型由讯飞 X40、搜狗和腾讯 VoiceAI 的本地资源转换而来。
+assets/voice-previews/ 下的 WAV 使用对应模型和同一套极阅合成代码生成。
+中文读音词典使用 pypinyin 0.55.0 的数据，许可见同目录 pypinyin-LICENSE.txt。
+英文发音词典使用 CMUdict 的数据，许可见同目录 cmudict-LICENSE.txt。

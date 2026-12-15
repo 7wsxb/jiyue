@@ -19,6 +19,7 @@ import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
@@ -28,6 +29,10 @@ import android.widget.TextView;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 public final class MainActivity extends Activity {
     private static final int PICK_BOOK = 41;
@@ -39,6 +44,7 @@ public final class MainActivity extends Activity {
     private ReadingSettings settings;
     private Book current;
     private ReadingView reader;
+    private ReadingView openingReader;
     private FrameLayout screen;
     private ReadingMenu menu;
     private View settingsPanel;
@@ -50,8 +56,10 @@ public final class MainActivity extends Activity {
     private ActionSheet errorDialog;
     private String errorDetails;
     private boolean importError;
+    private int sourceSwitchRequest;
     private PendingBook pending;
     private SourceFileJob sourceJob;
+    private BookRangeDownload.Listener rangeDownloadListener;
     private ActionSheet sourceProgress;
     private int chapter;
     private float progress;
@@ -61,6 +69,9 @@ public final class MainActivity extends Activity {
     private boolean readAloudBound;
     private boolean readAloudBindWanted;
     private ReadAloudPanel listenPanel;
+    private ReadAloudFloat listenFloat;
+    private boolean collapseListenOnPlay;
+    private boolean seekPreview;
     private String pendingListenBook;
     private boolean listenIntentConsumed;
     private final ReadAloudService.Client readAloudClient = this::onReadAloudState;
@@ -69,11 +80,13 @@ public final class MainActivity extends Activity {
             if (!readAloudBindWanted || !(binder instanceof ReadAloudService.LocalBinder)) return;
             ReadAloudService service = ((ReadAloudService.LocalBinder) binder).getService();
             readAloud = service;
+            service.selectVoice(ReadAloudPreferences.selectedVoice(MainActivity.this));
             service.addClient(readAloudClient);
         }
 
         @Override public void onServiceDisconnected(ComponentName name) {
             readAloud = null;
+            onReadAloudState(ReadAloudState.idle(ReadAloudPreferences.speed(MainActivity.this)));
         }
     };
     private final ReadAloudPanel.Actions listenActions = new ReadAloudPanel.Actions() {
@@ -89,6 +102,22 @@ public final class MainActivity extends Activity {
         @Override public void installVoice() { installVoiceData(); }
         @Override public void retryVoice() { if (readAloud != null) readAloud.retry(); }
         @Override public void retry() { if (readAloud != null) readAloud.retry(); }
+        @Override public void selectVoice(ReadingVoice voice) {
+            ReadAloudPreferences.saveSelectedVoice(MainActivity.this, voice);
+            if (readAloud != null) readAloud.selectVoice(voice);
+            refreshListenPanel();
+        }
+        @Override public void previewVoice(ReadingVoice voice, Runnable finished) {
+            if (readAloud != null) {
+                readAloud.previewVoice(voice, finished);
+            } else {
+                finished.run();
+                message("听书服务尚未连接，请稍后再试。");
+            }
+        }
+        @Override public void stopPreview() {
+            if (readAloud != null) readAloud.stopPreview();
+        }
     };
     private final Handler clock = new Handler(Looper.getMainLooper());
     private final Runnable autoPage = new Runnable() {
@@ -109,7 +138,7 @@ public final class MainActivity extends Activity {
         settings = new ReadingSettings(this);
         listenState = ReadAloudState.idle(ReadAloudPreferences.speed(this));
         listenIntentConsumed = state != null && state.getBoolean("listenIntentConsumed", false);
-        String listenTarget = listenIntentConsumed ? null : takeOpenListenBook(getIntent());
+        String listenTarget = listenIntentConsumed ? state.getString("pendingListenBook") : takeOpenListenBook(getIntent());
         if (listenTarget != null) listenIntentConsumed = true;
         Retained previous = (Retained) getLastNonConfigurationInstance();
         if (previous == null) {
@@ -124,9 +153,9 @@ public final class MainActivity extends Activity {
         }
         if (previous != null && previous.work != null) {
             pending = previous.work;
+            pendingListenBook = listenTarget;
             showLoading(pending);
             pending.attach(this);
-            if (listenTarget != null) pendingListenBook = listenTarget;
         } else if (listenTarget != null) {
             pendingListenBook = listenTarget;
             openStored(listenTarget);
@@ -154,10 +183,15 @@ public final class MainActivity extends Activity {
                 new ShelfView.OnlineActions() {
                     @Override public void search(String term) { search.submit(term); }
                     @Override public void cancelSearch() { search.cancel(); }
+                    @Override public void read(NovelSearch.Hit hit) { startOnlineRead(hit); }
+                    @Override public void read(NovelSearch.Hit hit, List<NovelSearch.Hit> editions) {
+                        startOnlineRead(hit, editions);
+                    }
                     @Override public void download(NovelSearch.Hit hit) { startDownload(hit); }
                 });
         setContentView(shelf);
         search.attach(shelf);
+        refreshListenControls();
     }
 
     private static String takeOpenListenBook(Intent intent) {
@@ -183,6 +217,7 @@ public final class MainActivity extends Activity {
         } else if (pending != null) {
             pendingListenBook = bookId;
         } else {
+            closeReader();
             pendingListenBook = bookId;
             openStored(bookId);
         }
@@ -246,24 +281,57 @@ public final class MainActivity extends Activity {
     private void startDownload(NovelSearch.Hit hit) {
         if (pending != null) return;
         Context app = getApplicationContext();
-        PendingBook work = new PendingBook(false, hit);
+        PendingBook work = new PendingBook(false, hit, false);
         pending = work;
         showLoading(work);
         work.attach(this);
         work.start(() -> NovelDownloader.download(app, hit, work::progress));
     }
 
+    private void startOnlineRead(NovelSearch.Hit hit) {
+        startOnlineRead(hit, Collections.singletonList(hit));
+    }
+
+    private void startOnlineRead(NovelSearch.Hit hit, List<NovelSearch.Hit> editions) {
+        startOnlineRead(hit, editions, null, 0);
+    }
+
+    private void startOnlineRead(NovelSearch.Hit hit, List<NovelSearch.Hit> editions,
+                                 String resumePageLink, int resumePageOffset) {
+        if (pending != null) return;
+        Context app = getApplicationContext();
+        search.stopKeepingResults();
+        PendingBook work = new PendingBook(false, hit, true, editions);
+        work.pageLink = resumePageLink;
+        work.pageOffset = resumePageOffset;
+        pending = work;
+        showLoading(work);
+        work.attach(this);
+        work.start(() -> {
+            Book book = NovelDownloader.openOnline(app, hit, work);
+            try {
+                List<NovelSearch.Hit> available = OnlineSourceSwitch.allCandidates(book);
+                available.addAll(work.editions);
+                OnlineSourceSwitch.saveCandidates(app, book, available);
+            }
+            catch (IOException ignored) { /* Reading remains available if alternate metadata cannot be saved. */ }
+            return book;
+        });
+    }
+
     private void showLoading(PendingBook work) {
+        closeOpeningPage();
         search.attach(null);
         shelf = null;
+        if (listenFloat != null) listenFloat.setVisibility(View.GONE);
         int background = settings.shelfBackground();
         systemBars(background, settings.dark());
         if (work.hit != null) {
-            downloadView = new DownloadView(this, settings, work.hit, () -> {
+            downloadView = new DownloadView(this, settings, work.hit, work.onlineRead, () -> {
                 if (pending != work) return;
                 work.detach(this);
                 pending = null;
-                startDownload(work.hit);
+                if (work.onlineRead) startOnlineRead(work.hit, work.editions); else startDownload(work.hit);
             }, this::onBackPressed);
             setContentView(downloadView);
             downloadView.progress(work.done, work.total);
@@ -285,9 +353,18 @@ public final class MainActivity extends Activity {
     private void finishWork(PendingBook work) {
         if (work != pending) return;
         if (work.hit != null && work.book == null) {
-            downloadView.failed(work.error);
+            if (openingReader != null) {
+                showOpeningError(work);
+                return;
+            }
+            if (work.onlineRead) {
+                boolean hasAlternatives = !OnlineSourceSwitch.initialCandidates(work.hit, work.editions).isEmpty();
+                downloadView.failed(work.error,
+                        () -> restartPendingRead(work), hasAlternatives ? () -> chooseInitialAlternate(work) : null);
+            } else downloadView.failed(work.error);
             return;
         }
+        closeOpeningPage();
         pending = null;
         if (work.book == null) {
             pendingListenBook = null;
@@ -297,13 +374,86 @@ public final class MainActivity extends Activity {
         }
         search.cancel();
         downloadView = null;
-        openReader(work.book);
         if (pendingListenBook != null) {
-            String target = pendingListenBook;
+            if (!pendingListenBook.equals(work.book.id)) {
+                library.opened(work.book);
+                openStored(pendingListenBook);
+                return;
+            }
             pendingListenBook = null;
-            if (target.equals(work.book.id)) showLayer(Layer.LISTEN);
-            else openStored(target);
+            restoreLayer = Layer.LISTEN;
         }
+        openReader(work.book, work);
+    }
+
+    private void showOpeningPage(PendingBook work) {
+        if (work != pending || openingReader != null || work.pageText == null) return;
+        Book page = Book.openingPage(work.pageTitle, work.pageText.length());
+        openingReader = new ReadingView(this, page, 0, work.pageOffset, new ReadingView.Listener() {
+            @Override public void onPosition(int section, int offset) { work.pageOffset = offset; }
+            @Override public void onChapterChanged(int section) { }
+            @Override public void onReadError(String error) { message(error); }
+            @Override public void onReaderBack() { onBackPressed(); }
+            @Override public void onPageTapped() {
+                if (work.finished && work.error != null) showOpeningError(work);
+                else message("正在加载后续内容…");
+            }
+        }, work.pageText);
+        settings.apply(openingReader);
+        openingReader.hideIncompleteProgress();
+        settings.applyWindow(this, true);
+        setContentView(openingReader);
+        systemBars(settings.background(), settings.dark());
+    }
+
+    private void showOpeningError(PendingBook work) {
+        ActionSheet sheet = new ActionSheet(this, settings, "章节续页读取失败");
+        sheet.message(work.hit.source.name + "\n" + work.error);
+        sheet.action(DialogInterface.BUTTON_NEGATIVE, "保留当前页", null);
+        sheet.action(DialogInterface.BUTTON_NEUTRAL, "重试当前书源", () -> restartPendingRead(work));
+        if (!OnlineSourceSwitch.initialCandidates(work.hit, work.editions).isEmpty()) {
+            sheet.action(DialogInterface.BUTTON_POSITIVE, "选择其他书源", () -> chooseInitialAlternate(work));
+        }
+        sheet.show();
+    }
+
+    private void closeOpeningPage() {
+        if (openingReader == null) return;
+        openingReader.close();
+        openingReader = null;
+        settings.applyWindow(this, false);
+    }
+
+    private void restartPendingRead(PendingBook work) {
+        if (pending != work) return;
+        closeOpeningPage();
+        work.detach(this);
+        pending = null;
+        startOnlineRead(work.hit, work.editions, work.pageLink, work.pageOffset);
+    }
+
+    private void chooseInitialAlternate(PendingBook work) {
+        if (pending != work) return;
+        List<NovelSearch.Hit> choices = OnlineSourceSwitch.initialCandidates(work.hit, work.editions);
+        if (choices.isEmpty()) {
+            ActionSheet unavailable = new ActionSheet(this, settings, "暂无其他书源");
+            unavailable.message("可以重试当前书源，或返回搜索结果重新选择。");
+            unavailable.action(DialogInterface.BUTTON_NEGATIVE, "保留当前书源", null);
+            unavailable.show();
+            return;
+        }
+        ActionSheet sheet = new ActionSheet(this, settings, "选择其他书源");
+        String[] labels = new String[choices.size()];
+        for (int i = 0; i < choices.size(); i++) labels[i] = choices.get(i).source.name;
+        sheet.choices(labels, selected -> {
+            if (pending != work) return;
+            NovelSearch.Hit chosen = choices.get(selected);
+            work.detach(this);
+            pending = null;
+            startOnlineRead(chosen, work.editions);
+        });
+        sheet.action(DialogInterface.BUTTON_NEGATIVE, "返回原书源", null);
+        sheet.show();
     }
 
     private void showError(boolean importing, String details) {
@@ -317,12 +467,27 @@ public final class MainActivity extends Activity {
     }
 
     private void openReader(Book book) {
+        openReader(book, null);
+    }
+
+    private void openReader(Book book, PendingBook work) {
         library.opened(book);
         current = book;
-        chapter = Math.max(0, Math.min(library.chapter(book.id), book.chapterCount() - 1));
-        progress = book.bookProgress(chapter, library.offset(book.id) / (float) book.chapterLength(chapter));
+        int savedChapter = library.chapter(book.id);
+        int linkedChapter = book.chapterForLink(library.chapterLink(book.id));
+        if (linkedChapter >= 0) savedChapter = linkedChapter;
+        chapter = Math.max(0, Math.min(savedChapter, book.chapterCount() - 1));
+        int offset = library.offset(book.id);
+        String initialText = null;
+        if (work != null && work.initialChapter == chapter) {
+            initialText = work.initialText;
+            if (work.pageLink != null && work.pageLink.equals(book.stableChapterLink(chapter))) {
+                offset = work.pageOffset;
+            }
+        }
+        progress = book.bookProgress(chapter, offset / (float) book.chapterLength(chapter));
         screen = new FrameLayout(this);
-        reader = new ReadingView(this, book, chapter, library.offset(book.id), new ReadingView.Listener() {
+        reader = new ReadingView(this, book, chapter, offset, new ReadingView.Listener() {
             @Override public void onPosition(int section, int offset) {
                 library.savePosition(book, section, offset, progress);
             }
@@ -340,15 +505,27 @@ public final class MainActivity extends Activity {
                 scheduleAutoRead();
                 message(error);
             }
+            @Override public void onReadError(int failedChapter, int failedOffset, float fraction, String error) {
+                settings.stopAutoRead();
+                scheduleAutoRead();
+                showChapterReadError(book, failedChapter, failedOffset, fraction, error);
+            }
             @Override public void onPageTapped() { showLayer(Layer.MENU); }
             @Override public void onReaderBack() { showShelf(); }
-        });
+            @Override public void onManualDownload() { showManualDownload(); }
+        }, initialText, localReadingOnly(restoreLayer));
         screen.addView(reader, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
         menu = new ReadingMenu(this, book, new ReadingMenu.Callbacks() {
             @Override public void onShelf() { showShelf(); }
             @Override public void onDismiss() { showLayer(Layer.TEXT); }
             @Override public void onContents() { showLayer(Layer.DIRECTORY); }
             @Override public void onListen() { showLayer(Layer.LISTEN); }
+            @Override public void onListenPosition() { jumpToReadAloud(); }
+            @Override public void onListenHere() { startListenFromPage(); }
+            @Override public void onSeekPreview(boolean showing) {
+                seekPreview = showing;
+                refreshListenControls();
+            }
             @Override public void onNight() { settings.toggleNight(); refreshStyle(); }
             @Override public void onSettings() {
                 showLayer(layer == Layer.SETTINGS ? Layer.MENU : Layer.SETTINGS);
@@ -376,7 +553,215 @@ public final class MainActivity extends Activity {
         refreshStyle();
     }
 
+    private void showChapterReadError(Book failedBook, int failedChapter, int failedOffset,
+                                      float fraction, String error) {
+        if (current != failedBook || reader == null) return;
+        List<NovelSearch.Hit> alternatives = OnlineSourceSwitch.candidates(failedBook);
+        ActionSheet sheet = new ActionSheet(this, settings, "本章读取失败");
+        NovelSearch.Hit currentEdition = OnlineSourceSwitch.currentEditionFor(failedBook);
+        String sourceName = currentEdition == null ? "当前书源" : currentEdition.source.name;
+        sheet.message(sourceName + "读取失败。\n" + error + "\n保留当前书源，或由你选择另一个书源。");
+        sheet.action(DialogInterface.BUTTON_NEGATIVE, "保留当前书源", null);
+        sheet.action(DialogInterface.BUTTON_NEUTRAL, "重试当前书源", () -> reader.retryChapter(
+                failedChapter, failedOffset, fraction));
+        if (!alternatives.isEmpty()) sheet.action(DialogInterface.BUTTON_POSITIVE, "选择书源", () -> chooseAlternateSource(
+                failedBook, failedChapter, failedOffset, fraction, alternatives));
+        sheet.show();
+    }
+
+    private void chooseAlternateSource(Book oldBook, int oldChapter, int oldOffset, float fraction,
+                                       List<NovelSearch.Hit> alternatives) {
+        if (current != oldBook || reader == null) return;
+        String[] labels = new String[alternatives.size()];
+        for (int i = 0; i < alternatives.size(); i++) {
+            NovelSearch.Hit hit = alternatives.get(i);
+            labels[i] = hit.source.name + (hit.latest.isEmpty() ? "" : "\n最新：" + hit.latest);
+        }
+        ActionSheet sheet = new ActionSheet(this, settings, "选择同书书源");
+        sheet.choices(labels, selected -> inspectAlternateSource(oldBook, oldChapter, oldOffset, fraction,
+                alternatives.get(selected), alternatives));
+        sheet.show();
+    }
+
+    private void inspectAlternateSource(Book oldBook, int oldChapter, int oldOffset, float fraction,
+                                        NovelSearch.Hit hit, List<NovelSearch.Hit> alternatives) {
+        if (current != oldBook || reader == null) return;
+        int request = ++sourceSwitchRequest;
+        java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+        ActionSheet waiting = new ActionSheet(this, settings, "正在检查书源");
+        waiting.message("正在读取目录并验证匹配章节…");
+        waiting.show();
+        Context app = getApplicationContext();
+        Thread worker = new Thread(() -> {
+            OnlineSourceSwitch.CandidateBook candidate = null;
+            int matchingChapter = -1;
+            String body = null;
+            String failure = null;
+            try {
+                if (cancelled.get() || Thread.currentThread().isInterrupted()) return;
+                candidate = OnlineSourceSwitch.inspect(app, oldBook, oldChapter, hit);
+                if (cancelled.get() || Thread.currentThread().isInterrupted()) return;
+                if (candidate.matchingChapters.size() == 1) {
+                    matchingChapter = candidate.matchingChapters.get(0);
+                    body = OnlineSourceSwitch.verify(candidate, matchingChapter);
+                }
+            } catch (IOException | RuntimeException e) {
+                failure = e.getMessage() == null ? "无法读取备用书源。" : e.getMessage();
+            }
+            OnlineSourceSwitch.CandidateBook resultBook = candidate;
+            int resultChapter = matchingChapter;
+            String resultBody = body, resultFailure = failure;
+            clock.post(() -> {
+                if (request != sourceSwitchRequest || cancelled.get() || current != oldBook || reader == null) return;
+                waiting.dismiss();
+                if (resultFailure != null || resultBook == null) {
+                    showSourceSwitchFailure(oldBook, oldChapter, oldOffset, fraction, alternatives, resultFailure);
+                } else if (resultBook.matchingChapters.size() == 1 && resultBody != null) {
+                    commitSourceSwitch(oldBook, oldChapter, resultBook.book, resultChapter, oldOffset, fraction,
+                            resultBody, alternatives);
+                } else {
+                    chooseChapterInAlternate(oldBook, oldChapter, oldOffset, fraction, resultBook, alternatives);
+                }
+            });
+        }, "jiyue-source-check");
+        waiting.setOnDismissListener(dialog -> {
+            cancelled.set(true);
+            worker.interrupt();
+        });
+        worker.start();
+    }
+
+    private void chooseChapterInAlternate(Book oldBook, int oldChapter, int oldOffset, float fraction,
+                                          OnlineSourceSwitch.CandidateBook candidate,
+                                          List<NovelSearch.Hit> alternatives) {
+        String[] labels = new String[candidate.book.chapterCount()];
+        for (int i = 0; i < labels.length; i++)
+            labels[i] = candidate.book.chapterTitle(i) + "  ·  目录第 " + (i + 1) + " 章";
+        ActionSheet sheet = new ActionSheet(this, settings, "选择对应章节");
+        sheet.choices(labels, selected -> verifyAlternateChapter(oldBook, oldChapter, oldOffset, fraction,
+                candidate, selected, alternatives));
+        sheet.show();
+    }
+
+    private void verifyAlternateChapter(Book oldBook, int oldChapter, int oldOffset, float fraction,
+                                        OnlineSourceSwitch.CandidateBook candidate, int selected,
+                                        List<NovelSearch.Hit> alternatives) {
+        if (current != oldBook || reader == null) return;
+        int request = ++sourceSwitchRequest;
+        java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+        ActionSheet waiting = new ActionSheet(this, settings, "正在验证章节");
+        waiting.message("正文验证通过后才会切换阅读位置。");
+        waiting.show();
+        Context app = getApplicationContext();
+        Thread worker = new Thread(() -> {
+            String body = null, failure = null;
+            try {
+                if (cancelled.get() || Thread.currentThread().isInterrupted()) return;
+                body = OnlineSourceSwitch.verify(candidate, selected);
+            }
+            catch (IOException | RuntimeException e) {
+                failure = e.getMessage() == null ? "所选章节无法读取。" : e.getMessage();
+            }
+            String resultBody = body, resultFailure = failure;
+            clock.post(() -> {
+                if (request != sourceSwitchRequest || cancelled.get() || current != oldBook || reader == null) return;
+                waiting.dismiss();
+                if (resultFailure != null) {
+                    showSourceSwitchFailure(oldBook, oldChapter, oldOffset, fraction, alternatives, resultFailure);
+                } else {
+                    commitSourceSwitch(oldBook, oldChapter, candidate.book, selected, oldOffset, fraction,
+                            resultBody, alternatives);
+                }
+            });
+        }, "jiyue-source-verify");
+        waiting.setOnDismissListener(dialog -> {
+            cancelled.set(true);
+            worker.interrupt();
+        });
+        worker.start();
+    }
+
+    private void showSourceSwitchFailure(Book oldBook, int oldChapter, int oldOffset, float fraction,
+                                         List<NovelSearch.Hit> alternatives, String detail) {
+        if (current != oldBook || reader == null) return;
+        ActionSheet sheet = new ActionSheet(this, settings, "换源失败");
+        sheet.message((detail == null || detail.isEmpty() ? "无法完成换源。" : detail)
+                + "\n原书和阅读位置已保留。");
+        sheet.action(DialogInterface.BUTTON_NEGATIVE, "返回原文", null);
+        sheet.action(DialogInterface.BUTTON_POSITIVE, "再选书源", () -> chooseAlternateSource(
+                oldBook, oldChapter, oldOffset, fraction, alternatives));
+        sheet.show();
+    }
+
+    private void commitSourceSwitch(Book oldBook, int oldChapter, Book nextBook, int nextChapter, int oldOffset,
+                                    float requestedFraction, String verifiedBody,
+                                    List<NovelSearch.Hit> alternatives) {
+        if (current != oldBook || reader == null || verifiedBody == null) return;
+        try { OnlineSourceSwitch.saveCandidates(this, nextBook, OnlineSourceSwitch.allCandidates(oldBook)); }
+        catch (IOException e) {
+            showSourceSwitchFailure(oldBook, oldChapter, oldOffset, requestedFraction, alternatives, e.getMessage());
+            return;
+        }
+        int offset = requestedFraction >= 0f
+                ? Math.round(verifiedBody.length() * Math.max(0f, Math.min(1f, requestedFraction)))
+                : Math.max(0, Math.min(verifiedBody.length(), oldOffset));
+        float fraction = verifiedBody.isEmpty() ? 0f : offset / (float) verifiedBody.length();
+        String group = library.groupOf(oldBook.id);
+        boolean pinned = library.isPinned(oldBook.id);
+        library.opened(nextBook);
+        if (library.format(nextBook.id).isEmpty()) library.setFormat(nextBook.id, "在线");
+        library.savePosition(nextBook, nextChapter, offset, nextBook.bookProgress(nextChapter, fraction));
+        if (!Library.UNGROUPED.equals(group)) library.moveBooks(Collections.singletonList(nextBook.id), group);
+        if (pinned) library.setPinned(nextBook.id, true);
+        closeReader();
+        openReader(nextBook);
+    }
+
+    private void showManualDownload() {
+        if (current == null) return;
+        ActionSheet sheet = new ActionSheet(this, settings, "下载到本地");
+        int currentChapter = Math.max(0, Math.min(chapter, current.chapterCount() - 1));
+        BookRangeDownload.Snapshot downloadState = BookRangeDownload.snapshot(current.id);
+        String status = downloadState == null ? "" : downloadState.running
+                ? "\n后台进度：" + downloadState.finished + "/" + downloadState.total + " 章"
+                : downloadState.error != null ? "\n上次未完成：" + downloadState.error
+                : downloadState.total > 0 ? "\n已完成：" + downloadState.finished + "/" + downloadState.total + " 章" : "";
+        sheet.message("选择下载范围\n全本：共 " + current.chapterCount() + " 章\n从当前章开始：第 "
+                + (currentChapter + 1) + " 章至第 " + current.chapterCount() + " 章" + status);
+        sheet.action(android.content.DialogInterface.BUTTON_NEGATIVE, "取消", null);
+        sheet.action(android.content.DialogInterface.BUTTON_NEUTRAL, "从当前章下载", () ->
+                downloadInBackground(current, currentChapter, current.chapterCount() - 1));
+        sheet.action(android.content.DialogInterface.BUTTON_POSITIVE, "下载全本", () ->
+                downloadInBackground(current, 0, current.chapterCount() - 1));
+        sheet.show();
+    }
+
+    private void downloadInBackground(Book book, int first, int last) {
+        if (!book.isOnline()) {
+            message("这本书已是本地版本。");
+            return;
+        }
+        String bookId = book.id;
+        WeakReference<MainActivity> owner = new WeakReference<>(this);
+        rangeDownloadListener = state -> {
+            MainActivity activity = owner.get();
+            if (activity == null || activity.current == null || !activity.current.id.equals(bookId)) return;
+            if (state.running) return;
+            activity.message(state.error == null ? "章节已下载到本地。"
+                    : "下载未完成，可重试。" + state.error);
+        };
+        try {
+            BookRangeDownload.Snapshot state = BookRangeDownload.request(getApplicationContext(), bookId,
+                    book.chapterCount(), first, last, rangeDownloadListener);
+            if (state.running) message("后台下载已开始，离开阅读页后仍会继续。");
+        } catch (IOException e) {
+            message("下载未开始。" + e.getMessage());
+        }
+    }
+
     private void showLayer(Layer next) {
+        if (next != layer) collapseListenOnPlay = false;
+        if (next != Layer.MENU) seekPreview = false;
         if (directory != null) {
             screen.removeView(directory);
             directory = null;
@@ -391,6 +776,7 @@ public final class MainActivity extends Activity {
             settings.restorePage("main");
         }
         layer = next;
+        reader.setLocalOnly(localReadingOnly(layer));
         boolean toolsVisible = layer == Layer.MENU || layer == Layer.SETTINGS;
         menu.setVisibility(toolsVisible ? View.VISIBLE : View.GONE);
         reader.setImportantForAccessibility(layer == Layer.TEXT ? View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -414,6 +800,7 @@ public final class MainActivity extends Activity {
                 if (layer == Layer.LISTEN) refreshListenPanel();
             });
         }
+        refreshListenControls();
         updateReadingWindow();
         scheduleAutoRead();
     }
@@ -439,7 +826,11 @@ public final class MainActivity extends Activity {
                 settings.showNavigationBar() ? safeRight : right,
                 settings.showNavigationBar() ? safeBottom : bottom);
         menu.setPadding(safeLeft, safeTop, safeRight, safeBottom);
+        if (listenFloat != null && listenFloat.getVisibility() == View.VISIBLE) {
+            listenFloat.position(layer == Layer.MENU, safeLeft, safeTop, safeRight, safeBottom);
+        }
         if (directory != null) directory.setPadding(safeLeft, safeTop, safeRight, safeBottom);
+        if (listenPanel != null) listenPanel.setSafeInsets(safeLeft, safeTop, safeRight, safeBottom);
     }
 
     private void refreshListenPanelPosted() {
@@ -514,6 +905,7 @@ public final class MainActivity extends Activity {
         listenState = ReadAloudState.preparing(bookId, current.title, chapterTitle,
                 chapterIndex, current.chapterCount(), offset, ReadAloudPreferences.speed(this));
         clock.removeCallbacks(autoPage);
+        collapseListenOnPlay = layer == Layer.LISTEN || layer == Layer.MENU;
         if (layer == Layer.LISTEN) refreshListenPanel();
     }
 
@@ -553,11 +945,63 @@ public final class MainActivity extends Activity {
         message("请在系统设置中安装或切换语音引擎。");
     }
 
+    private boolean localReadingOnly(Layer visibleLayer) {
+        return visibleLayer == Layer.LISTEN || (current != null && hasListeningSession()
+                && listenState.isFor(current.id));
+    }
+
     private void onReadAloudState(ReadAloudState state) {
         listenState = state;
+        if (collapseListenOnPlay && current != null && state.isFor(current.id)) {
+            if (state.phase == ReadAloudState.Phase.PLAYING) {
+                showLayer(Layer.TEXT);
+                return;
+            }
+            if (state.phase == ReadAloudState.Phase.ERROR && layer == Layer.MENU) {
+                showLayer(Layer.LISTEN);
+                return;
+            }
+        }
+        if (state.phase != ReadAloudState.Phase.PREPARING) collapseListenOnPlay = false;
+        if (reader != null) reader.setLocalOnly(localReadingOnly(layer));
         if (layer == Layer.LISTEN) refreshListenPanel();
+        refreshListenControls();
         clock.removeCallbacks(autoPage);
         if (layer == Layer.TEXT && resumed) scheduleAutoRead();
+    }
+
+    private void refreshListenControls() {
+        boolean active = hasListeningSession();
+        if (menu != null) menu.setListeningToBook(active && current != null && listenState.isFor(current.id));
+        if (!active) {
+            if (listenFloat != null && listenFloat.getParent() instanceof ViewGroup) {
+                ((ViewGroup) listenFloat.getParent()).removeView(listenFloat);
+            }
+            listenFloat = null;
+            return;
+        }
+        boolean show = pending == null && (shelf != null || (reader != null
+                && (layer == Layer.TEXT || (layer == Layer.MENU && !seekPreview))));
+        if (!show) {
+            if (listenFloat != null) listenFloat.setVisibility(View.GONE);
+            return;
+        }
+        if (listenFloat == null) {
+            listenFloat = new ReadAloudFloat(this, () -> openListenPanelFor(listenState.bookId),
+                    this::toggleReadAloud, listenActions::stop);
+        }
+        if (listenFloat.getParent() == null) {
+            addContentView(listenFloat, new FrameLayout.LayoutParams(
+                    Ui.dp(this, ReadAloudFloat.WIDTH_DP), Ui.dp(this, 48), Gravity.LEFT | Gravity.BOTTOM));
+        }
+        listenFloat.bind(listenState, settings);
+        listenFloat.setVisibility(View.VISIBLE);
+        if (menu == null) {
+            listenFloat.position(false, 0, 0, 0, 0);
+        } else {
+            listenFloat.position(layer == Layer.MENU, menu.getPaddingLeft(), menu.getPaddingTop(),
+                    menu.getPaddingRight(), menu.getPaddingBottom());
+        }
     }
 
     private void bindReadAloud() {
@@ -601,6 +1045,7 @@ public final class MainActivity extends Activity {
         settings.applyWindow(this, true);
         screen.setBackgroundColor(bg);
         menu.applyColors(settings);
+        refreshListenControls();
         if (layer == Layer.SETTINGS && settingsPanel != null) {
             menu.setSettingsPanel(settingsPanel, !"main".equals(settings.page()));
         }
@@ -698,6 +1143,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        if (listenPanel != null) listenPanel.closeVoicePicker();
         unbindReadAloud();
         super.onStop();
     }
@@ -716,6 +1162,7 @@ public final class MainActivity extends Activity {
         state.putString("readerLayer", layer.name());
         state.putString("settingsPage", settings.page());
         state.putBoolean("listenIntentConsumed", listenIntentConsumed);
+        state.putString("pendingListenBook", pendingListenBook);
         if (errorDialog != null && errorDialog.isShowing()) {
             state.putString("error", errorDetails);
             state.putBoolean("importError", importError);
@@ -729,11 +1176,14 @@ public final class MainActivity extends Activity {
     }
 
     private void closeReader() {
+        closeOpeningPage();
         if (screen != null) screen.setOnApplyWindowInsetsListener(null);
         clock.removeCallbacks(autoPage);
         settings.stopAutoRead();
         settings.restorePage("main");
         layer = Layer.TEXT;
+        collapseListenOnPlay = false;
+        seekPreview = false;
         settingsPanel = null;
         directory = null;
         listenPanel = null;
@@ -826,9 +1276,11 @@ public final class MainActivity extends Activity {
     }
 
     /** Keeps an in-flight import attached to the replacement activity after a rotation. */
-    private static final class PendingBook {
+    private static final class PendingBook implements NovelDownloader.Opening {
         final boolean importing;
         final NovelSearch.Hit hit;
+        final boolean onlineRead;
+        final List<NovelSearch.Hit> editions;
         int done, total;
         private final Handler main = new Handler(Looper.getMainLooper());
         private MainActivity owner;
@@ -836,8 +1288,19 @@ public final class MainActivity extends Activity {
         private boolean finished;
         Book book;
         String error;
+        int initialChapter = -1, pageOffset;
+        String initialText, pageTitle, pageLink, pageText;
+        private WeakReference<MainActivity> readerOwner;
 
-        PendingBook(boolean importing, NovelSearch.Hit hit) { this.importing = importing; this.hit = hit; }
+        PendingBook(boolean importing, NovelSearch.Hit hit) { this(importing, hit, false, Collections.emptyList()); }
+        PendingBook(boolean importing, NovelSearch.Hit hit, boolean onlineRead) {
+            this(importing, hit, onlineRead,
+                    hit == null ? Collections.emptyList() : Collections.singletonList(hit));
+        }
+        PendingBook(boolean importing, NovelSearch.Hit hit, boolean onlineRead, List<NovelSearch.Hit> editions) {
+            this.importing = importing; this.hit = hit; this.onlineRead = onlineRead;
+            this.editions = new ArrayList<>(editions);
+        }
 
         void progress(int completed, int chapters) {
             main.post(() -> {
@@ -847,7 +1310,39 @@ public final class MainActivity extends Activity {
             });
         }
 
-        void attach(MainActivity activity) { owner = activity; deliver(); }
+        @Override public void firstPage(String link, String title, String text, int offset) {
+            main.post(() -> {
+                if (finished || pageText != null) return;
+                if (!link.equals(pageLink)) pageOffset = offset;
+                pageLink = link;
+                pageTitle = title;
+                pageText = text;
+                if (owner != null) owner.showOpeningPage(this);
+            });
+        }
+
+        @Override public void ready(Book result, int chapter, String text) {
+            main.post(() -> {
+                initialChapter = chapter;
+                initialText = text;
+                complete(result, null);
+            });
+        }
+
+        @Override public void cacheFailed(Book result) {
+            main.post(() -> {
+                MainActivity activity = readerOwner == null ? null : readerOwner.get();
+                if (activity != null && result == activity.current && !activity.isDestroyed()) {
+                    activity.message("本章已打开，但未能保存到本机。");
+                }
+            });
+        }
+
+        void attach(MainActivity activity) {
+            owner = activity;
+            if (pageText != null && book == null) activity.showOpeningPage(this);
+            deliver();
+        }
         void detach(MainActivity activity) { if (owner == activity) owner = null; }
 
         void cancel() {
@@ -875,6 +1370,7 @@ public final class MainActivity extends Activity {
         }
 
         private void complete(Book result, String detail) {
+            if (finished) return;
             book = result;
             error = detail;
             finished = true;
@@ -885,6 +1381,7 @@ public final class MainActivity extends Activity {
             if (!finished || owner == null || owner.isFinishing() || owner.isDestroyed()) return;
             MainActivity activity = owner;
             owner = null;
+            if (onlineRead && book != null) readerOwner = new WeakReference<>(activity);
             activity.finishWork(this);
         }
     }

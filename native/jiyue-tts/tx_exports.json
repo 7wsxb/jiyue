@@ -1,0 +1,18 @@
+{
+  "shimei/encdp_16k.ncnn.bin": "7b506cb08219af9550207a28823c6371beffa26de8b70232d0d1e25944387492",
+  "shimei/encdp_16k.ncnn.param": "362e0f0fbd25dc2967e5e7e66cd9b16873c885a8e53576d5654a069a42637fc8",
+  "shimei/encdp_22k.ncnn.bin": "ca2ff029de41d4737d8cff903922bf22809b4350f62a98a10db04bb654a1cac4",
+  "shimei/encdp_22k.ncnn.param": "4d8932287b69b483bba2bc6cde938c1d16b4b322a4891a00dfcece166881493b",
+  "shimei/flowdec_16k.ncnn.bin": "5e6ef5d8ad2e269b8b52007c9a92401269d207a94356599a6580ac2e3cfe0dbe",
+  "shimei/flowdec_16k.ncnn.param": "c61a6b39885fe29a71a0d7e0e43ca4abc5c7f6562bcb5b76e1c46edec4d74b0a",
+  "shimei/flowdec_22k.ncnn.bin": "1586d5fbf13675c3aaea126050462a9a61e224f91350df8c8fdb07c72b3ed93f",
+  "shimei/flowdec_22k.ncnn.param": "f53cc0ed38ec6c284c9d381cb2a71be463ae1e7ddb23841be39886113ed67f86",
+  "shixiong/encdp_16k.ncnn.bin": "cbc43fb687ba8f79ec7e5fe6a4e3a2e3870b8ba78167632141b971058f299057",
+  "shixiong/encdp_16k.ncnn.param": "362e0f0fbd25dc2967e5e7e66cd9b16873c885a8e53576d5654a069a42637fc8",
+  "shixiong/encdp_22k.ncnn.bin": "048b94b095e7860578ffb10441000248d7f734ccbadf1e9350c7f2d494df0731",
+  "shixiong/encdp_22k.ncnn.param": "4d8932287b69b483bba2bc6cde938c1d16b4b322a4891a00dfcece166881493b",
+  "shixiong/flowdec_16k.ncnn.bin": "e23b14be552ba7780e9dc2560cfce4080c64b0cf281981c6d0bf56e94b0e9447",
+  "shixiong/flowdec_16k.ncnn.param": "c61a6b39885fe29a71a0d7e0e43ca4abc5c7f6562bcb5b76e1c46edec4d74b0a",
+  "shixiong/flowdec_22k.ncnn.bin": "2d03529db9721900069c3992653739aa12289787d7f1e516dd06f86579bd59b1",
+  "shixiong/flowdec_22k.ncnn.param": "f53cc0ed38ec6c284c9d381cb2a71be463ae1e7ddb23841be39886113ed67f86"
+}

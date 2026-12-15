@@ -10,6 +10,8 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.BatteryManager;
 import android.os.Handler;
 import android.os.Looper;
@@ -23,6 +25,7 @@ import android.view.MotionEvent;
 import android.view.TouchDelegate;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewTreeObserver;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -31,7 +34,9 @@ import android.widget.TextClock;
 import android.widget.TextView;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -52,18 +57,32 @@ public final class ReadingView extends FrameLayout {
         void onPosition(int chapter, int offset);
         void onChapterChanged(int chapter);
         void onReadError(String message);
+        default void onReadError(int chapter, int offset, float fraction, String message) {
+            onReadError(message);
+        }
         void onPageTapped();
         default void onReaderBack() { onPageTapped(); }
         default void onBookProgress(float fraction) {}
+        default void onManualDownload() {}
     }
 
     private final Book book;
     private final Listener listener;
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
+    private final ExecutorService prefetcher = Executors.newSingleThreadExecutor();
+    private final Map<Integer, Future<?>> prefetchTasks = new HashMap<>();
+    private boolean aheadFramePending;
+    private final Runnable startAhead = this::startVisibleWindow;
+    private final ViewTreeObserver.OnPreDrawListener afterChapterLayout = () -> {
+        clearFrameListener();
+        post(startAhead);
+        return true;
+    };
     private final Handler main = new Handler(Looper.getMainLooper());
     private final LinearLayout header, footer;
     private final TextView heading, pageCount, percentage;
     private final TextView back;
+    private final Button download;
     private final TextClock clock;
     private final BatteryIcon battery;
     private final FrameLayout body;
@@ -87,13 +106,27 @@ public final class ReadingView extends FrameLayout {
     private Typeface font = Typeface.DEFAULT;
     private boolean singleHand, doubleColumn, closed, receiverRegistered, saveScheduled;
     private boolean applying, pendingRead, atBookEnd;
+    private boolean localOnly;
+    private Runnable reloadChapter;
     private boolean touchCandidate, multiplePointers, dragMoved, stoppedFling;
     private boolean onBackButton;
+    private boolean onHeaderControl;
     private float startX, startY;
 
     public ReadingView(Context context, Book book, int initialChapter, int initialOffset, Listener listener) {
+        this(context, book, initialChapter, initialOffset, listener, null);
+    }
+
+    public ReadingView(Context context, Book book, int initialChapter, int initialOffset,
+                       Listener listener, String initialText) {
+        this(context, book, initialChapter, initialOffset, listener, initialText, false);
+    }
+
+    ReadingView(Context context, Book book, int initialChapter, int initialOffset,
+                Listener listener, String initialText, boolean localOnly) {
         super(context);
         this.book = book;
+        this.localOnly = localOnly && book.isOnline();
         this.listener = listener;
         touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         LinearLayout column = Ui.column(context);
@@ -125,6 +158,14 @@ public final class ReadingView extends FrameLayout {
         back.setFocusable(true);
         header.addView(back, dp(23), Ui.MATCH);
         header.addView(heading, Ui.weight());
+        download = new Button(context, null, android.R.attr.textViewStyle);
+        download.setText("下载");
+        download.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, percentage.getTextSize());
+        download.setGravity(Gravity.CENTER);
+        download.setSingleLine();
+        download.setBackground(new RippleDrawable(ColorStateList.valueOf(0x337f7f7f),
+                null, new ColorDrawable(Color.WHITE)));
+        download.setOnClickListener(v -> listener.onManualDownload());
         composeBars();
         pages = new ReaderPages(context, new ReaderPages.Actions() {
             @Override public void menu() { ReadingView.this.listener.onPageTapped(); }
@@ -149,7 +190,18 @@ public final class ReadingView extends FrameLayout {
         body.addView(retry, new LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.CENTER));
 
         applyStyle(0xfff4f0e6, 0xff332f2b, Typeface.DEFAULT, 20, 24, 1.35f, mode, false);
-        load(initialChapter, initialOffset, -1, 0);
+        if (initialText == null) {
+            load(initialChapter, initialOffset, -1, 0);
+        } else {
+            targetChapter = initialChapter;
+            pendingRead = true;
+            // Deliver after the host has installed the reader and its controls.
+            int request = ++requestNumber;
+            main.post(() -> {
+                if (!closed && request == requestNumber)
+                    showChapter(initialChapter, initialOffset, -1f, 0, initialText);
+            });
+        }
     }
 
     private TextView info() {
@@ -159,18 +211,26 @@ public final class ReadingView extends FrameLayout {
     private void composeBars() {
         footer.removeAllViews();
         while (header.getChildCount() > 2) header.removeViewAt(2);
+        boolean online = book.isOnline();
+        download.setVisibility(online ? VISIBLE : GONE);
         LinearLayout bar;
-        if (isScrolling()) {
-            footer.setVisibility(GONE);
+        if (isScrolling() || online) {
+            footer.setVisibility(isScrolling() ? GONE : VISIBLE);
             bar = header;
+            if (online) {
+                bar.addView(download, dp(48), dp(28));
+                Ui.gap(bar, 6);
+            }
+            bar.addView(percentage);
+            if (!isScrolling()) footer.addView(pageCount);
         } else {
             footer.setVisibility(VISIBLE);
             bar = footer;
-            bar.addView(pageCount);
-            Ui.gap(bar, 12);
+            footer.addView(pageCount);
+            Ui.gap(footer, 12);
+            bar.addView(percentage);
+            bar.addView(new View(getContext()), Ui.weight());
         }
-        bar.addView(percentage);
-        if (!isScrolling()) bar.addView(new View(getContext()), Ui.weight());
         Ui.gap(bar, 12);
         bar.addView(clock);
         Ui.gap(bar, 6);
@@ -178,6 +238,11 @@ public final class ReadingView extends FrameLayout {
     }
 
     private boolean isScrolling() { return mode == ReadingSettings.Flip.SCROLL; }
+
+    void hideIncompleteProgress() {
+        percentage.setVisibility(GONE);
+        pageCount.setVisibility(GONE);
+    }
 
     public void applyStyle(int background, int foreground, Typeface typeface, float size,
                            int marginDp, float spacing, ReadingSettings.Flip flip, boolean leftNext) {
@@ -201,6 +266,7 @@ public final class ReadingView extends FrameLayout {
         int muted = Color.argb(155, Color.red(ink), Color.green(ink), Color.blue(ink));
         heading.setTextColor(muted);
         back.setTextColor(muted);
+        download.setTextColor(ink);
         pageCount.setTextColor(muted);
         percentage.setTextColor(muted);
         clock.setTextColor(muted);
@@ -213,12 +279,14 @@ public final class ReadingView extends FrameLayout {
         pages.style(paper, ink, font, sizeSp, side, lineSpacing, mode, doubleColumn);
         scroll.style(ink, font, sizeSp, side, lineSpacing);
         if (wasScroll != isScrolling() && displayed >= 0) {
+            cancelAheadExcept(-1);
             if (isScrolling()) {
                 scroll.show(displayed, sectionText, anchor);
             } else {
                 scroll.clear();
                 pages.show(sectionText, anchor, 0);
             }
+            scheduleAheadAfterFrame();
         }
         applying = false;
         if (displayed >= 0) report();
@@ -253,8 +321,10 @@ public final class ReadingView extends FrameLayout {
         if (chapter == displayed && !pendingRead) {
             anchor = Math.min(target, sectionText.length());
             atBookEnd = displayed == book.chapterCount() - 1 && anchor == sectionText.length();
-            if (isScrolling()) scroll.show(chapter, sectionText, anchor);
-            else pages.seek(anchor);
+            if (isScrolling()) {
+                scroll.show(chapter, sectionText, anchor);
+                scheduleAheadAfterFrame();
+            } else pages.seek(anchor);
             report();
         } else {
             load(chapter, target, -1, 0);
@@ -272,8 +342,22 @@ public final class ReadingView extends FrameLayout {
             offset = Math.max(0, Math.min(pages.position(), sectionText.length()));
         }
         SpeechSegmenter.Segment segment = SpeechSegmenter.firstAtOrAfter(
-                sectionText, offset, SpeechSegmenter.DEFAULT_MAX_LENGTH);
+                sectionText, offset, ReadAloudPreferences.selectedVoice(getContext()).segmentLength());
         return new VisiblePosition(displayed, offset, segment == null ? "" : segment.text);
+    }
+
+    public void retryChapter(int chapter, int offset, float fraction) {
+        load(chapter, Math.max(0, offset), fraction, 0);
+    }
+
+    void setLocalOnly(boolean enabled) {
+        if (closed || !book.isOnline() || localOnly == enabled) return;
+        localOnly = enabled;
+        cancelAheadExcept(-1);
+        scroll.pauseOnlineRequests(-1);
+        // Restart any pending chapter with the new policy, invalidating the previous result.
+        if (reloadChapter != null && (pendingRead || displayed < 0)) reloadChapter.run();
+        else scheduleAheadAfterFrame();
     }
 
     public void goToPosition(int chapter, float fraction) {
@@ -282,8 +366,10 @@ public final class ReadingView extends FrameLayout {
         if (chapter == displayed && !pendingRead) {
             anchor = Math.round(target * sectionText.length());
             atBookEnd = target == 1f && displayed == book.chapterCount() - 1;
-            if (isScrolling()) scroll.show(chapter, sectionText, anchor);
-            else pages.seek(anchor);
+            if (isScrolling()) {
+                scroll.show(chapter, sectionText, anchor);
+                scheduleAheadAfterFrame();
+            } else pages.seek(anchor);
             report();
         } else {
             load(chapter, 0, target, 0);
@@ -316,6 +402,10 @@ public final class ReadingView extends FrameLayout {
     private void load(int chapter, int offset, float fraction, int step) {
         if (closed || book.chapterCount() == 0) return;
         final int target = Math.max(0, Math.min(chapter, book.chapterCount() - 1));
+        if (book.isOnline()) {
+            cancelAheadExcept(target);
+            scroll.pauseOnlineRequests(target);
+        }
         final int request = ++requestNumber;
         targetChapter = target;
         pendingRead = true;
@@ -323,41 +413,55 @@ public final class ReadingView extends FrameLayout {
         flushPosition();
         loading.setVisibility(displayed < 0 ? VISIBLE : GONE);
         retry.setVisibility(GONE);
+        reloadChapter = () -> load(target, offset, fraction, step);
+        boolean offline = localOnly;
         task = loader.submit(() -> {
             try {
-                String text = book.readChapter(target);
+                String text = offline ? book.readLocalText(target) : book.readChapter(target);
                 main.post(() -> {
                     if (closed || request != requestNumber) return;
-                    pendingRead = false;
-                    flushPosition();
-                    displayed = targetChapter = target;
-                    sectionText = styledText(book, target, text);
-                    anchor = fraction >= 0f ? Math.round(fraction * text.length())
-                            : Math.max(0, Math.min(offset, text.length()));
-                    atBookEnd = target == book.chapterCount() - 1 && anchor == text.length();
-                    heading.setText(book.chapterTitle(target));
-                    applying = true;
-                    if (isScrolling()) scroll.show(target, sectionText, anchor);
-                    else pages.show(sectionText, anchor, step);
-                    applying = false;
-                    loading.setVisibility(GONE);
-                    listener.onChapterChanged(target);
-                    report();
-                    flushPosition();
+                    showChapter(target, offset, fraction, step, text);
                 });
             } catch (IOException ex) {
                 main.post(() -> {
                     if (closed || request != requestNumber) return;
                     pendingRead = false;
                     loading.setVisibility(GONE);
-                    if (displayed < 0) {
-                        retry.setVisibility(VISIBLE);
-                        retry.setOnClickListener(v -> load(target, offset, fraction, step));
-                    } else targetChapter = displayed;
-                    listener.onReadError("无法读取本节，请重试。");
+                    retry.setVisibility(displayed < 0 ? VISIBLE : GONE);
+                    retry.setOnClickListener(v -> load(target, offset, fraction, step));
+                    if (displayed >= 0) targetChapter = displayed;
+                    if (offline) {
+                        listener.onReadError("听书时仅读取本机正文。" + ex.getMessage());
+                        return;
+                    }
+                    String detail = ex.getMessage() == null || ex.getMessage().trim().isEmpty()
+                            ? "" : "\n" + ex.getMessage();
+                    listener.onReadError(target, offset, fraction, book.isOnline()
+                            ? "本章尚未下载，请联网重试或换源。" + detail
+                            : "无法读取本节，请重试。" + detail);
                 });
             }
         });
+    }
+
+    private void showChapter(int target, int offset, float fraction, int step, String text) {
+        reloadChapter = null;
+        pendingRead = false;
+        flushPosition();
+        displayed = targetChapter = target;
+        sectionText = styledText(book, target, text);
+        anchor = fraction >= 0f ? Math.round(fraction * text.length()) : Math.max(0, Math.min(offset, text.length()));
+        atBookEnd = target == book.chapterCount() - 1 && anchor == text.length();
+        heading.setText(book.chapterTitle(target));
+        applying = true;
+        if (isScrolling()) scroll.show(target, sectionText, anchor);
+        else pages.show(sectionText, anchor, step);
+        applying = false;
+        loading.setVisibility(GONE);
+        listener.onChapterChanged(target);
+        report();
+        flushPosition();
+        scheduleAheadAfterFrame();
     }
 
     static CharSequence styledText(Book book, int chapter, String text) {
@@ -379,10 +483,78 @@ public final class ReadingView extends FrameLayout {
             sectionText = text;
             heading.setText(book.chapterTitle(chapter));
             listener.onChapterChanged(chapter);
+            scheduleAheadAfterFrame();
         }
         anchor = offset;
         atBookEnd = atEnd;
         report();
+    }
+
+    private boolean canReadAhead() {
+        return !closed && !pendingRead && displayed >= 0 && book.isOnline() && isAttachedToWindow()
+                && (!localOnly || isScrolling()) && isShown() && getWindowVisibility() == VISIBLE;
+    }
+
+    private void scheduleAheadAfterFrame() {
+        if (!canReadAhead() || aheadFramePending) return;
+        removeCallbacks(startAhead);
+        aheadFramePending = true;
+        getViewTreeObserver().addOnPreDrawListener(afterChapterLayout);
+        invalidate();
+    }
+
+    private void clearFrameListener() {
+        if (!aheadFramePending) return;
+        aheadFramePending = false;
+        getViewTreeObserver().removeOnPreDrawListener(afterChapterLayout);
+    }
+
+    private void startVisibleWindow() {
+        if (!canReadAhead()) return;
+        if (isScrolling()) {
+            // The scroller loads and lays out both neighbors itself.
+            scroll.startOnlineWindow(localOnly);
+            return;
+        }
+        final int first = displayed + 1;
+        final int end = Math.min(first + 2, book.chapterCount());
+        prefetchTasks.entrySet().removeIf(entry -> {
+            if (entry.getKey() >= first && entry.getKey() < end) return false;
+            entry.getValue().cancel(true);
+            return true;
+        });
+        for (int next = first; next < end; next++) {
+            if (prefetchTasks.containsKey(next)) continue;
+            final int chapter = next;
+            prefetchTasks.put(chapter, prefetcher.submit(() -> {
+                try {
+                    if (!OnlineBookStore.isChapterAvailable(getContext(), book, chapter)) book.readChapter(chapter);
+                } catch (IOException ignored) {
+                    // Explicit navigation retries and reports a source failure.
+                }
+            }));
+        }
+    }
+
+    private void cancelAheadExcept(int foregroundChapter) {
+        clearFrameListener();
+        removeCallbacks(startAhead);
+        prefetchTasks.entrySet().removeIf(entry -> {
+            if (foregroundChapter >= 0 && entry.getKey() >= foregroundChapter
+                    && entry.getKey() <= foregroundChapter + 2) return false;
+            entry.getValue().cancel(true);
+            return true;
+        });
+    }
+
+    @Override public void onVisibilityAggregated(boolean visible) {
+        super.onVisibilityAggregated(visible);
+        if (book == null || !book.isOnline()) return;
+        if (visible) scheduleAheadAfterFrame();
+        else {
+            cancelAheadExcept(-1);
+            scroll.pauseOnlineRequests(-1);
+        }
     }
 
     private void report() {
@@ -417,6 +589,8 @@ public final class ReadingView extends FrameLayout {
         closed = true;
         if (task != null) task.cancel(true);
         loader.shutdownNow();
+        cancelAheadExcept(-1);
+        prefetcher.shutdownNow();
         pages.stopAnimation();
         scroll.close();
     }
@@ -428,12 +602,14 @@ public final class ReadingView extends FrameLayout {
             float x = event.getX() - getPaddingLeft();
             float y = event.getY() - getPaddingTop();
             onBackButton = x >= side && x < side + dp(48) && y >= 0 && y < header.getHeight();
+            onHeaderControl = onBackButton || (download.getVisibility() == VISIBLE
+                    && hit(download, event.getX(), event.getY()));
             touchCandidate = true;
             dragMoved = multiplePointers = stoppedFling = false;
             startX = event.getX();
             startY = event.getY();
         }
-        if (onBackButton) return super.dispatchTouchEvent(event);
+        if (onHeaderControl) return super.dispatchTouchEvent(event);
         if (action == MotionEvent.ACTION_POINTER_DOWN) multiplePointers = true;
         float dx = event.getX() - startX, dy = event.getY() - startY;
         if (dx * dx + dy * dy > touchSlop * touchSlop) dragMoved = true;
@@ -452,9 +628,23 @@ public final class ReadingView extends FrameLayout {
             } else if (!isScrolling() && Math.abs(dx) > Math.max(dp(26), touchSlop * 2)
                     && Math.abs(dx) > Math.abs(dy) * 1.25f) {
                 turnPage(dx < 0 ? 1 : -1);
+            } else if (isScrolling() && Math.abs(dy) > Math.max(dp(26), touchSlop * 2)
+                    && Math.abs(dy) > Math.abs(dx) * 1.25f) {
+                int direction = dy < 0 ? 1 : -1;
+                if (!scroll.canScrollVertically(direction)) turnPage(direction);
             }
         }
         return true;
+    }
+
+    private boolean hit(View view, float x, float y) {
+        int[] location = new int[2];
+        view.getLocationOnScreen(location);
+        int[] origin = new int[2];
+        getLocationOnScreen(origin);
+        float localX = x + origin[0], localY = y + origin[1];
+        return localX >= location[0] && localX < location[0] + view.getWidth()
+                && localY >= location[1] && localY < location[1] + view.getHeight();
     }
 
     @Override public boolean performClick() {
@@ -468,9 +658,12 @@ public final class ReadingView extends FrameLayout {
         Intent status = getContext().registerReceiver(batteryChanges, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         receiverRegistered = true;
         if (status != null) updateBattery(status);
+        scheduleAheadAfterFrame();
     }
 
     @Override protected void onDetachedFromWindow() {
+        cancelAheadExcept(-1);
+        scroll.pauseOnlineRequests(-1);
         if (receiverRegistered) {
             getContext().unregisterReceiver(batteryChanges);
             receiverRegistered = false;

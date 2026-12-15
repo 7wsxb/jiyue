@@ -1,11 +1,15 @@
 package com.jiyue.reader;
 
 import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Looper;
 import android.text.Layout;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Button;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -23,6 +27,8 @@ import org.robolectric.annotation.GraphicsMode;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.Assert.*;
@@ -96,6 +102,37 @@ public class ScrollPositionTest {
         assertEquals(1f, progress, 0f);
         assertEquals(0, current);
         assertEquals(current, reader.navigationChapter());
+    }
+
+    @Test public void readyChapterRendersWithoutBackingFileAndDownloadButtonShowsTheReadingPaper() throws Exception {
+        File directory = temp.newFolder();
+        Book.writeOnlineIndex(new File(directory, "index"), "首屏样本",
+                Collections.singletonList("第一章"), Collections.singletonList("1.html"));
+        host = Robolectric.buildActivity(Activity.class).setup();
+        final boolean[] clicked = {false};
+        reader = new ReadingView(host.get(), Book.load(directory), 0, 0, new ReadingView.Listener() {
+            public void onPosition(int chapter, int offset) {}
+            public void onChapterChanged(int chapter) { current = chapter; }
+            public void onReadError(String error) { fail(error); }
+            public void onPageTapped() {}
+            public void onManualDownload() { clicked[0] = true; }
+        }, "正文已经准备好。");
+        int ink = 0xffe5e0d2;
+        reader.applyStyle(0xff20201f, ink, Typeface.DEFAULT, 20, 16, 1.35f, ReadingSettings.Flip.SCROLL, false);
+        host.get().setContentView(reader, new ViewGroup.LayoutParams(WIDTH, HEIGHT));
+        await(() -> laidOutChapter(0));
+        assertEquals("正文已经准备好。", ((TextView) reader.findViewWithTag(0)).getText().toString());
+        assertEquals(0, current);
+
+        ArrayList<View> controls = new ArrayList<>();
+        reader.findViewsWithText(controls, "下载", View.FIND_VIEWS_WITH_TEXT);
+        Button download = (Button) controls.get(0);
+        assertEquals(ink, download.getCurrentTextColor());
+        Bitmap background = Bitmap.createBitmap(download.getWidth(), download.getHeight(), Bitmap.Config.ARGB_8888);
+        download.getBackground().draw(new Canvas(background));
+        assertEquals(Color.TRANSPARENT, background.getPixel(download.getWidth() / 2, download.getHeight() / 2));
+        download.performClick();
+        assertTrue(clicked[0]);
     }
 
     private boolean laidOutChapter(int index) {
