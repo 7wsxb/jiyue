@@ -2,15 +2,19 @@ package com.jiyue.reader;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -39,7 +43,7 @@ public final class MainActivity extends Activity {
     private ReadingMenu menu;
     private View settingsPanel;
     private ChapterDirectory directory;
-    private enum Layer { TEXT, MENU, SETTINGS, DIRECTORY }
+    private enum Layer { TEXT, MENU, SETTINGS, DIRECTORY, LISTEN }
     private Layer layer = Layer.TEXT;
     private Layer restoreLayer = Layer.TEXT;
     private String restoreSettingsPage = "main";
@@ -52,6 +56,40 @@ public final class MainActivity extends Activity {
     private int chapter;
     private float progress;
     private boolean resumed;
+    private ReadAloudService readAloud;
+    private ReadAloudState listenState;
+    private boolean readAloudBound;
+    private boolean readAloudBindWanted;
+    private ReadAloudPanel listenPanel;
+    private String pendingListenBook;
+    private boolean listenIntentConsumed;
+    private final ReadAloudService.Client readAloudClient = this::onReadAloudState;
+    private final ServiceConnection readAloudConnection = new ServiceConnection() {
+        @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            if (!readAloudBindWanted || !(binder instanceof ReadAloudService.LocalBinder)) return;
+            ReadAloudService service = ((ReadAloudService.LocalBinder) binder).getService();
+            readAloud = service;
+            service.addClient(readAloudClient);
+        }
+
+        @Override public void onServiceDisconnected(ComponentName name) {
+            readAloud = null;
+        }
+    };
+    private final ReadAloudPanel.Actions listenActions = new ReadAloudPanel.Actions() {
+        @Override public void dismiss() { showLayer(Layer.TEXT); }
+        @Override public void startFromPage() { startListenFromPage(); }
+        @Override public void continueBookmark() { continueListenBookmark(); }
+        @Override public void toggle() { toggleReadAloud(); }
+        @Override public void previous() { if (readAloud != null) readAloud.previousChapter(); }
+        @Override public void next() { if (readAloud != null) readAloud.nextChapter(); }
+        @Override public void jump() { jumpToReadAloud(); }
+        @Override public void stop() { if (readAloud != null) readAloud.stopListening(); }
+        @Override public void speed(float value) { if (readAloud != null) readAloud.setSpeed(value); }
+        @Override public void installVoice() { installVoiceData(); }
+        @Override public void retryVoice() { if (readAloud != null) readAloud.retry(); }
+        @Override public void retry() { if (readAloud != null) readAloud.retry(); }
+    };
     private final Handler clock = new Handler(Looper.getMainLooper());
     private final Runnable autoPage = new Runnable() {
         @Override public void run() {
@@ -69,6 +107,10 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         library = new Library(this);
         settings = new ReadingSettings(this);
+        listenState = ReadAloudState.idle(ReadAloudPreferences.speed(this));
+        listenIntentConsumed = state != null && state.getBoolean("listenIntentConsumed", false);
+        String listenTarget = listenIntentConsumed ? null : takeOpenListenBook(getIntent());
+        if (listenTarget != null) listenIntentConsumed = true;
         Retained previous = (Retained) getLastNonConfigurationInstance();
         if (previous == null) {
             Context app = getApplicationContext();
@@ -84,6 +126,10 @@ public final class MainActivity extends Activity {
             pending = previous.work;
             showLoading(pending);
             pending.attach(this);
+            if (listenTarget != null) pendingListenBook = listenTarget;
+        } else if (listenTarget != null) {
+            pendingListenBook = listenTarget;
+            openStored(listenTarget);
         } else if (!library.active().isEmpty()) {
             openStored(library.active());
         } else {
@@ -112,6 +158,34 @@ public final class MainActivity extends Activity {
                 });
         setContentView(shelf);
         search.attach(shelf);
+    }
+
+    private static String takeOpenListenBook(Intent intent) {
+        if (intent == null) return null;
+        String book = intent.getStringExtra(ReadAloudService.EXTRA_OPEN_LISTEN_BOOK);
+        if (book != null) intent.removeExtra(ReadAloudService.EXTRA_OPEN_LISTEN_BOOK);
+        return book;
+    }
+
+    @Override public void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String target = takeOpenListenBook(intent);
+        if (target == null) return;
+        listenIntentConsumed = true;
+        openListenPanelFor(target);
+    }
+
+    private void openListenPanelFor(String bookId) {
+        if (bookId == null || bookId.isEmpty()) return;
+        if (current != null && current.id.equals(bookId) && pending == null) {
+            showLayer(Layer.LISTEN);
+        } else if (pending != null) {
+            pendingListenBook = bookId;
+        } else {
+            pendingListenBook = bookId;
+            openStored(bookId);
+        }
     }
 
     private void pickBook() {
@@ -216,6 +290,7 @@ public final class MainActivity extends Activity {
         }
         pending = null;
         if (work.book == null) {
+            pendingListenBook = null;
             showShelf();
             showError(work.importing, work.error);
             return;
@@ -223,6 +298,12 @@ public final class MainActivity extends Activity {
         search.cancel();
         downloadView = null;
         openReader(work.book);
+        if (pendingListenBook != null) {
+            String target = pendingListenBook;
+            pendingListenBook = null;
+            if (target.equals(work.book.id)) showLayer(Layer.LISTEN);
+            else openStored(target);
+        }
     }
 
     private void showError(boolean importing, String details) {
@@ -247,10 +328,12 @@ public final class MainActivity extends Activity {
             }
             @Override public void onChapterChanged(int section) {
                 chapter = section;
+                refreshListenPanelPosted();
             }
             @Override public void onBookProgress(float bookFraction) {
                 progress = bookFraction;
                 menu.setPosition(chapter, progress);
+                refreshListenPanelPosted();
             }
             @Override public void onReadError(String error) {
                 settings.stopAutoRead();
@@ -265,6 +348,7 @@ public final class MainActivity extends Activity {
             @Override public void onShelf() { showShelf(); }
             @Override public void onDismiss() { showLayer(Layer.TEXT); }
             @Override public void onContents() { showLayer(Layer.DIRECTORY); }
+            @Override public void onListen() { showLayer(Layer.LISTEN); }
             @Override public void onNight() { settings.toggleNight(); refreshStyle(); }
             @Override public void onSettings() {
                 showLayer(layer == Layer.SETTINGS ? Layer.MENU : Layer.SETTINGS);
@@ -297,6 +381,10 @@ public final class MainActivity extends Activity {
             screen.removeView(directory);
             directory = null;
         }
+        if (layer == Layer.LISTEN && next != Layer.LISTEN && listenPanel != null) {
+            screen.removeView(listenPanel);
+            listenPanel = null;
+        }
         if (layer == Layer.SETTINGS && next != Layer.SETTINGS) {
             menu.setSettingsPanel(null, false);
             settingsPanel = null;
@@ -318,6 +406,13 @@ public final class MainActivity extends Activity {
                         reader.goToChapter(target);
                     });
             screen.addView(directory, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
+        } else if (next == Layer.LISTEN && listenPanel == null && current != null) {
+            listenPanel = new ReadAloudPanel(this, settings, current, listenActions);
+            screen.addView(listenPanel, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
+            refreshListenPanel();
+            screen.post(() -> {
+                if (layer == Layer.LISTEN) refreshListenPanel();
+            });
         }
         updateReadingWindow();
         scheduleAutoRead();
@@ -345,6 +440,148 @@ public final class MainActivity extends Activity {
                 settings.showNavigationBar() ? safeBottom : bottom);
         menu.setPadding(safeLeft, safeTop, safeRight, safeBottom);
         if (directory != null) directory.setPadding(safeLeft, safeTop, safeRight, safeBottom);
+    }
+
+    private void refreshListenPanelPosted() {
+        if (screen == null || layer != Layer.LISTEN) return;
+        screen.post(() -> {
+            if (layer == Layer.LISTEN) refreshListenPanel();
+        });
+    }
+
+    private void refreshListenPanel() {
+        if (listenPanel == null || current == null || reader == null) return;
+        ReadAloudState state = listenState == null
+                ? ReadAloudState.idle(ReadAloudPreferences.speed(this)) : listenState;
+        Library.ListenBookmark bookmark = library.listenBookmark(current.id);
+        String bookmarkTitle = "";
+        if (bookmark != null) {
+            int index = Math.max(0, Math.min(bookmark.chapter, current.chapterCount() - 1));
+            bookmarkTitle = current.chapterTitle(index);
+        }
+        ReadingView.VisiblePosition visible = reader.visiblePosition();
+        int fallback = Math.max(0, Math.min(chapter, current.chapterCount() - 1));
+        String visibleTitle = current.chapterTitle(fallback);
+        if (visible != null) {
+            int index = Math.max(0, Math.min(visible.chapter, current.chapterCount() - 1));
+            visibleTitle = current.chapterTitle(index);
+        }
+        listenPanel.render(state, bookmark, bookmarkTitle,
+                visible == null ? "" : visible.sentence, visibleTitle, visible != null);
+    }
+
+    private void startListenFromPage() {
+        if (current == null || reader == null) return;
+        ReadingView.VisiblePosition visible = reader.visiblePosition();
+        if (visible == null) {
+            message("正文尚未完成排版，请稍后再试。");
+            return;
+        }
+        clock.removeCallbacks(autoPage);
+        startReadAloud(current.id, visible.chapter, visible.offset);
+    }
+
+    private void continueListenBookmark() {
+        if (current == null) return;
+        Library.ListenBookmark bookmark = library.listenBookmark(current.id);
+        if (bookmark == null || bookmark.finished) return;
+        if (bookmark.chapter < 0 || bookmark.chapter >= current.chapterCount()) {
+            message("听书记录已失效，请从当前页开始。");
+            return;
+        }
+        clock.removeCallbacks(autoPage);
+        startReadAloud(current.id, bookmark.chapter, bookmark.offset);
+    }
+
+    private void startReadAloud(String bookId, int chapterIndex, int offset) {
+        if (current == null) return;
+        String chapterTitle = chapterIndex >= 0 && chapterIndex < current.chapterCount()
+                ? current.chapterTitle(chapterIndex) : "";
+        Intent intent = new Intent(this, ReadAloudService.class)
+                .setAction(ReadAloudService.ACTION_START)
+                .putExtra(ReadAloudService.EXTRA_BOOK_ID, bookId)
+                .putExtra(ReadAloudService.EXTRA_BOOK_TITLE, current.title)
+                .putExtra(ReadAloudService.EXTRA_CHAPTER, chapterIndex)
+                .putExtra(ReadAloudService.EXTRA_OFFSET, offset)
+                .putExtra(ReadAloudService.EXTRA_CHAPTER_COUNT, current.chapterCount())
+                .putExtra(ReadAloudService.EXTRA_CHAPTER_TITLE, chapterTitle);
+        try {
+            startForegroundService(intent);
+        } catch (RuntimeException e) {
+            message("无法开始听书。");
+            return;
+        }
+        listenState = ReadAloudState.preparing(bookId, current.title, chapterTitle,
+                chapterIndex, current.chapterCount(), offset, ReadAloudPreferences.speed(this));
+        clock.removeCallbacks(autoPage);
+        if (layer == Layer.LISTEN) refreshListenPanel();
+    }
+
+    private void toggleReadAloud() {
+        if (readAloud == null) {
+            message("听书服务尚未连接，请稍后再试。");
+            return;
+        }
+        ReadAloudState state = listenState;
+        if (state.phase == ReadAloudState.Phase.PAUSED) readAloud.resumeListening();
+        else if (state.phase == ReadAloudState.Phase.PLAYING
+                || state.phase == ReadAloudState.Phase.PREPARING) readAloud.pauseListening();
+        else if (state.phase == ReadAloudState.Phase.ERROR) readAloud.retry();
+    }
+
+    private void jumpToReadAloud() {
+        ReadAloudState state = listenState;
+        if (current == null || reader == null || state == null || !current.id.equals(state.bookId)) return;
+        if (state.chapter < 0 || state.chapter >= current.chapterCount()) return;
+        showLayer(Layer.TEXT);
+        reader.goToOffset(state.chapter, Math.max(0, state.offset));
+    }
+
+    private void installVoiceData() {
+        try {
+            startActivity(new Intent("android.speech.tts.engine.INSTALL_TTS_DATA"));
+            return;
+        } catch (ActivityNotFoundException ignored) {}
+        try {
+            startActivity(new Intent("com.android.settings.TTS_SETTINGS"));
+            return;
+        } catch (ActivityNotFoundException ignored) {}
+        try {
+            startActivity(new Intent(Settings.ACTION_SETTINGS));
+            return;
+        } catch (ActivityNotFoundException ignored) {}
+        message("请在系统设置中安装或切换语音引擎。");
+    }
+
+    private void onReadAloudState(ReadAloudState state) {
+        listenState = state;
+        if (layer == Layer.LISTEN) refreshListenPanel();
+        clock.removeCallbacks(autoPage);
+        if (layer == Layer.TEXT && resumed) scheduleAutoRead();
+    }
+
+    private void bindReadAloud() {
+        if (readAloudBound) return;
+        readAloudBindWanted = true;
+        try {
+            readAloudBound = bindService(new Intent(this, ReadAloudService.class),
+                    readAloudConnection, BIND_AUTO_CREATE);
+        } catch (RuntimeException e) {
+            readAloudBound = false;
+            readAloudBindWanted = false;
+        }
+    }
+
+    private void unbindReadAloud() {
+        readAloudBindWanted = false;
+        if (readAloud != null) {
+            readAloud.removeClient(readAloudClient);
+            readAloud = null;
+        }
+        if (readAloudBound) {
+            try { unbindService(readAloudConnection); } catch (RuntimeException ignored) {}
+            readAloudBound = false;
+        }
     }
 
     private void setCutoutMode(boolean reading) {
@@ -398,7 +635,17 @@ public final class MainActivity extends Activity {
     }
 
     private boolean canAutoRead() {
-        return resumed && reader != null && layer == Layer.TEXT && settings.autoRead();
+        return resumed && reader != null && layer == Layer.TEXT && settings.autoRead()
+                && !isListeningAudible();
+    }
+
+    private boolean isListeningAudible() {
+        return listenState != null && (listenState.phase == ReadAloudState.Phase.PLAYING
+                || listenState.phase == ReadAloudState.Phase.PREPARING);
+    }
+
+    private boolean hasListeningSession() {
+        return listenState != null && listenState.isActive();
     }
 
     private void scheduleAutoRead() {
@@ -409,6 +656,7 @@ public final class MainActivity extends Activity {
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int key = event.getKeyCode();
         if (reader != null && layer == Layer.TEXT && settings.volumeTurns()
+                && !hasListeningSession()
                 && (key == KeyEvent.KEYCODE_VOLUME_DOWN || key == KeyEvent.KEYCODE_VOLUME_UP)) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 reader.turnPage(key == KeyEvent.KEYCODE_VOLUME_DOWN ? 1 : -1);
@@ -422,6 +670,7 @@ public final class MainActivity extends Activity {
         if (pending != null) {
             pending.cancel();
             pending = null;
+            pendingListenBook = null;
             restoreLayer = Layer.TEXT;
             restoreSettingsPage = "main";
             showShelf();
@@ -443,6 +692,16 @@ public final class MainActivity extends Activity {
         scheduleAutoRead();
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        bindReadAloud();
+    }
+
+    @Override protected void onStop() {
+        unbindReadAloud();
+        super.onStop();
+    }
+
     @Override protected void onPause() {
         resumed = false;
         settings.stopAutoRead();
@@ -456,6 +715,7 @@ public final class MainActivity extends Activity {
         state.putBoolean("importingSource", sourceJob != null);
         state.putString("readerLayer", layer.name());
         state.putString("settingsPage", settings.page());
+        state.putBoolean("listenIntentConsumed", listenIntentConsumed);
         if (errorDialog != null && errorDialog.isShowing()) {
             state.putString("error", errorDetails);
             state.putBoolean("importError", importError);
@@ -476,6 +736,7 @@ public final class MainActivity extends Activity {
         layer = Layer.TEXT;
         settingsPanel = null;
         directory = null;
+        listenPanel = null;
         if (reader != null) {
             reader.close();
             settings.applyWindow(this, false);
@@ -488,6 +749,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        unbindReadAloud();
         search.attach(null);
         if (!isChangingConfigurations()) search.cancel();
         if (pending != null) {

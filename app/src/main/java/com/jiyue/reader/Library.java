@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 
 import org.json.JSONArray;
 import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -20,7 +21,8 @@ final class Library {
     static final String ALL = "all";
     static final String UNGROUPED = "";
     private static final String[] SHELF_RECORD_KEYS = {
-            "title.", "sections.", "chapter.", "offset.", "chapterTitle.", "progress.", "pinned.", "group."
+            "title.", "sections.", "chapter.", "offset.", "chapterTitle.", "progress.", "pinned.", "group.",
+            "listen."
     };
     // Foreground activities and import workers can own separate Library instances.
     private static final Object SHELF_LOCK = new Object();
@@ -31,6 +33,16 @@ final class Library {
         Group(String id, String name) {
             this.id = id;
             this.name = name;
+        }
+    }
+
+    static final class ListenBookmark {
+        final int chapter, offset;
+        final boolean finished;
+        ListenBookmark(int chapter, int offset, boolean finished) {
+            this.chapter = chapter;
+            this.offset = offset;
+            this.finished = finished;
         }
     }
 
@@ -263,6 +275,40 @@ final class Library {
             prefs.edit().putInt("chapter." + id, chapter).putInt("offset." + id, offset)
                     .putString("chapterTitle." + id, book.chapterTitle(chapter))
                     .putFloat("progress." + id, progress).apply();
+        }
+    }
+
+    ListenBookmark listenBookmark(String id) {
+        synchronized (SHELF_LOCK) {
+            String raw = prefs.getString("listen." + id, null);
+            if (raw == null) return null;
+            try {
+                JSONObject value = new JSONObject(raw);
+                if (value.optInt("version", 0) != 1) return null;
+                return new ListenBookmark(Math.max(0, value.optInt("chapter", 0)),
+                        Math.max(0, value.optInt("offset", 0)), value.optBoolean("finished", false));
+            } catch (JSONException e) {
+                return null;
+            }
+        }
+    }
+
+    /** Stores the next resume position only while the book is still on the shelf. */
+    boolean saveListenBookmark(String id, int chapter, int offset, boolean finished) {
+        if (id == null || !id.matches("[0-9a-f]{64}")) return false;
+        synchronized (SHELF_LOCK) {
+            if (!ids("books").contains(id) && !prefs.contains("sections." + id)) return false;
+            JSONObject value = new JSONObject();
+            try {
+                value.put("version", 1);
+                value.put("chapter", Math.max(0, chapter));
+                value.put("offset", Math.max(0, offset));
+                value.put("finished", finished);
+            } catch (JSONException ignored) {
+                return false;
+            }
+            prefs.edit().putString("listen." + id, value.toString()).apply();
+            return true;
         }
     }
 }

@@ -107,9 +107,10 @@ final class ShelfManagement {
         String subject = books.size() == 1 ? "《" + library.title(books.get(0)) + "》"
                 : "选中的 " + books.size() + " 本书";
         ActionSheet sheet = new ActionSheet(context, appearance, "从书架移除？");
-        sheet.message(subject + "将从书架移除，本机阅读进度也会清除。手机里的原文件会保留。");
+        sheet.message(subject + "将从书架移除，本机阅读进度和听书记录也会清除。手机里的原文件会保留。");
         sheet.action(BUTTON_POSITIVE, "确认移除", () -> {
             library.removeBooks(books);
+            ReadAloudService.notifyBooksRemoved(books);
             refresh.run();
         });
         sheet.destructive(BUTTON_POSITIVE);
@@ -199,13 +200,17 @@ final class ShelfManagement {
         String title = removeBooks ? "删除分组及组内书籍？" : "解散分组？";
         String message = removeBooks
                 ? "将删除「" + group.name + "」，并将组内 " + count + " 本书从书架移除。"
-                    + "它们的本机阅读进度将清除，手机里的原文件会保留。"
+                    + "它们的本机阅读进度和听书记录将清除，手机里的原文件会保留。"
                 : "解散「" + group.name + "」后，组内 " + count + " 本书将回到未分组，阅读进度会保留。";
         ActionSheet sheet = new ActionSheet(context, appearance, title);
         sheet.message(message);
         sheet.action(BUTTON_POSITIVE, removeBooks ? "确认删除" : "确认解散", () -> changeGroup(() -> {
-            if (removeBooks) library.deleteGroup(group.id, members);
-            else library.dissolveGroup(group.id);
+            if (removeBooks) {
+                library.deleteGroup(group.id, members);
+                ReadAloudService.notifyBooksRemoved(members);
+            } else {
+                library.dissolveGroup(group.id);
+            }
         }));
         sheet.destructive(BUTTON_POSITIVE);
         sheet.action(BUTTON_NEGATIVE, "取消", null);
