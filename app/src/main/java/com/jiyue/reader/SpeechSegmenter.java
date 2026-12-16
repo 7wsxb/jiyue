@@ -184,7 +184,7 @@ final class SpeechSegmenter {
                 || c == '、' || c == '—' || c == '-' || c == ' ' || c == '\t' || c == '\u3000';
     }
 
-    private static boolean isWhitespace(char c) {
+    static boolean isWhitespace(char c) {
         return Character.isWhitespace(c) || Character.isSpaceChar(c);
     }
 }

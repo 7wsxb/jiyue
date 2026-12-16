@@ -1,6 +1,7 @@
 package com.jiyue.reader;
 
 import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Typeface;
 import android.graphics.text.LineBreaker;
 import android.text.Layout;
@@ -28,6 +29,7 @@ final class ScrollChapters extends ScrollView {
 
     private final Book book;
     private final Observer observer;
+    private final ReaderHighlight highlight;
     private final LinearLayout stack;
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private final Map<Integer, Future<?>> pending = new HashMap<>();
@@ -44,9 +46,10 @@ final class ScrollChapters extends ScrollView {
     private boolean onlineWindowEnabled, localOnly;
     private final Runnable fill = this::fillNeighbors;
 
-    ScrollChapters(Context context, Book book, Observer observer) {
+    ScrollChapters(Context context, Book book, ReaderHighlight highlight, Observer observer) {
         super(context);
         this.book = book;
+        this.highlight = highlight;
         this.observer = observer;
         setFillViewport(true);
         setVerticalScrollBarEnabled(false);
@@ -90,7 +93,10 @@ final class ScrollChapters extends ScrollView {
         current = restore = -1;
         onlineWindowEnabled = false;
         reportedChapter = -1;
+        // Consume the zero-velocity fling now. Otherwise its first draw can restore the old
+        // scroll Y after onLayout has already positioned the new chapter at the spoken line.
         fling(0);
+        computeScroll();
         stack.removeAllViews();
         scrollTo(0, 0);
     }
@@ -197,6 +203,46 @@ final class ScrollChapters extends ScrollView {
     }
 
     private TextView node(int chapter) { return stack.findViewWithTag(chapter); }
+
+    int firstVisibleOffset() {
+        TextView body = node(current);
+        if (restore >= 0 || body == null || body.getLayout() == null) return -1;
+        Layout lines = body.getLayout();
+        int y = getScrollY() - body.getTop() - body.getPaddingTop();
+        return lines.getLineStart(lines.getLineForVertical(Math.max(0, y)));
+    }
+
+    boolean shows(ReadAloudState state) {
+        TextView body = node(state.chapter);
+        if (restore >= 0 || body == null || body.getLayout() == null
+                || !state.matchesSentence(body.getText())) return false;
+        Layout layout = body.getLayout();
+        int line = layout.getLineForOffset(state.sentenceStart());
+        int top = body.getTop() + body.getPaddingTop() - getScrollY();
+        return top + layout.getLineTop(line) < getHeight() && top + layout.getLineBottom(line) > 0;
+    }
+
+    boolean follow(ReadAloudState state) {
+        TextView body = node(state.chapter);
+        if (body == null || body.getLayout() == null) return false;
+        if (state.matchesSentence(body.getText())) {
+            int y = vertical(body, state.sentenceStart()) - Math.round(getHeight() * .14f);
+            if (y > getScrollY()) smoothScrollTo(0, y);
+        }
+        return true;
+    }
+
+    @Override protected void dispatchDraw(Canvas canvas) {
+        super.dispatchDraw(canvas);
+        int chapter = highlight.chapter();
+        if (chapter < 0) return;
+        TextView body = node(chapter);
+        if (body == null || body.getLayout() == null) return;
+        canvas.save();
+        canvas.translate(body.getLeft() + body.getTotalPaddingLeft(), body.getTop() + body.getTotalPaddingTop());
+        highlight.draw(canvas, chapter, body.getLayout());
+        canvas.restore();
+    }
 
     private void remember() {
         if (restore >= 0 || current < 0) return;

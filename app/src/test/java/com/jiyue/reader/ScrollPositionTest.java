@@ -27,6 +27,7 @@ import org.robolectric.annotation.GraphicsMode;
 
 import java.io.File;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.function.BooleanSupplier;
@@ -41,6 +42,7 @@ public class ScrollPositionTest {
     private static final int WIDTH = 360, HEIGHT = 420;
     private ActivityController<Activity> host;
     private ReadingView reader;
+    private Book book;
     private float progress;
     private int current = -1;
 
@@ -53,7 +55,8 @@ public class ScrollPositionTest {
         }
         writer.finish("滚屏样本");
         host = Robolectric.buildActivity(Activity.class).setup();
-        reader = new ReadingView(host.get(), Book.load(dir), 0, 0, new ReadingView.Listener() {
+        book = Book.load(dir);
+        reader = new ReadingView(host.get(), book, 0, 0, new ReadingView.Listener() {
             public void onPosition(int chapter, int offset) {}
             public void onChapterChanged(int chapter) { current = chapter; }
             public void onBookProgress(float fraction) { progress = fraction; }
@@ -102,6 +105,105 @@ public class ScrollPositionTest {
         assertEquals(1f, progress, 0f);
         assertEquals(0, current);
         assertEquals(current, reader.navigationChapter());
+    }
+
+    @Test public void scrolledWindowMarksOnlyTheMatchingChapterAtItsActualScreenPosition() throws Exception {
+        String text = "　同一句。\n　同一句。\n　同一句。\n　同一句。\n　同一句。\n　同一句。\n";
+        open(text, text, text);
+        await(() -> laidOutChapter(2));
+        TextView second = reader.findViewWithTag(1);
+        ScrollView scroll = (ScrollView) second.getParent().getParent();
+        scroll.scrollTo(0, 75);
+        assertTrue(scroll.getScrollY() > 0);
+        assertEquals(0, current);
+        int before = reader.visiblePosition().offset;
+        Bitmap normal = render();
+        assertEquals(75, scroll.getScrollY());
+        reader.setReadAloudState(new ReadAloudState(ReadAloudState.Phase.PAUSED, book.id, "", "",
+                "同一句。", "", 1, 3, 0, 1, false, text.length(), text), true);
+        Bitmap marked = render();
+        int top = scroll.getTop() + ((View) scroll.getParent()).getTop()
+                + second.getTop() + second.getPaddingTop() - scroll.getScrollY();
+        int bottom = top + second.getLayout().getLineBottom(0);
+        boolean changed = false;
+        for (int y = 0; y < HEIGHT; y++) {
+            for (int x = 0; x < WIDTH; x++) {
+                if (normal.getPixel(x, y) == marked.getPixel(x, y)) continue;
+                assertTrue("unexpected highlight y=" + y + ", expected " + top + ".." + bottom,
+                        y >= top && y < bottom);
+                changed = true;
+            }
+        }
+        assertTrue(changed);
+        assertEquals(before, reader.visiblePosition().offset);
+        reader.setReadAloudState(ReadAloudState.idle(1), true);
+        assertTrue(normal.sameAs(render()));
+    }
+
+    @Config(sdk = {26, 34})
+    @Test public void jumpToSpokenSentenceSurvivesFirstDrawAtANonzeroScrollOffset() throws Exception {
+        String text = String.join("", Collections.nCopies(60, "沿着小路向前走。\n"));
+        open(text);
+        await(() -> laidOutChapter(0));
+        TextView first = reader.findViewWithTag(0);
+        int target = first.getLayout().getLineStart(20);
+        reader.goToOffset(0, target + 2);
+        layoutReader();
+        render();
+        assertEquals(target, reader.visiblePosition().offset);
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500));
+        render();
+        assertEquals(target, reader.visiblePosition().offset);
+    }
+
+    @Test public void continuousScrollFollowsTheLineWithoutRecreatingTheChapter() throws Exception {
+        String text = String.join("", Collections.nCopies(40, "风吹过山林。\n"));
+        open(text);
+        await(() -> laidOutChapter(0));
+        TextView body = reader.findViewWithTag(0);
+        ScrollView scroll = (ScrollView) body.getParent().getParent();
+        Layout layout = body.getLayout();
+        for (int line = 4; line <= 5; line++) {
+            reader.setReadAloudState(new ReadAloudState(ReadAloudState.Phase.PLAYING, book.id,
+                    "", "", "风吹过山林。", "", 0, 1, layout.getLineStart(line),
+                    1, false, text.length(), text), true);
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500));
+        scroll.computeScroll();
+        int y = body.getTop() + body.getPaddingTop() + layout.getLineTop(5) - scroll.getScrollY();
+        assertEquals(Math.round(scroll.getHeight() * .14f), y);
+        assertSame(body, reader.findViewWithTag(0));
+        assertSame(layout, body.getLayout());
+        int first = layout.getLineForVertical(scroll.getScrollY() - body.getPaddingTop());
+        assertEquals(layout.getLineStart(first), reader.visiblePosition().offset);
+    }
+
+    @Test public void chapterChangeFollowsContinuousPlaybackOnlyInForegroundText() throws Exception {
+        String first = "上句。";
+        String second = "\n　下句。";
+        open(first, second);
+        await(() -> laidOutChapter(1));
+        reader.applyStyle(0xffffffff, 0xff262626, Typeface.DEFAULT, 20, 16, 1.35f,
+                ReadingSettings.Flip.NONE, false);
+        layoutReader();
+        ReadAloudState a = new ReadAloudState(ReadAloudState.Phase.PLAYING, book.id, "", "",
+                first, "", 0, 2, 0, 1, false, first.length(), first);
+        ReadAloudState b = new ReadAloudState(ReadAloudState.Phase.PLAYING, book.id, "", "",
+                "下句。", "", 1, 2, 1, 1, false, second.length(), second);
+        reader.setReadAloudState(a, true);
+        reader.setReadAloudState(b, false);
+        assertEquals(0, reader.navigationChapter());
+        reader.setReadAloudState(a, true);
+        reader.setReadAloudState(ReadAloudState.preparing(book.id, "", "", 1, 2, 0, 1), true);
+        reader.setReadAloudState(b, true);
+        await(() -> current == 1);
+        assertEquals(1, reader.visiblePosition().chapter);
+    }
+
+    private Bitmap render() {
+        Bitmap image = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
+        reader.draw(new Canvas(image));
+        return image;
     }
 
     @Test public void readyChapterRendersWithoutBackingFileAndDownloadButtonShowsTheReadingPaper() throws Exception {

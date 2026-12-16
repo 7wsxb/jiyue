@@ -29,6 +29,7 @@ final class ReaderPages extends View {
     }
 
     private final Actions actions;
+    private final ReaderHighlight highlight;
     private final Paint decoration = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path fold = new Path();
     private CharSequence content = "";
@@ -41,6 +42,7 @@ final class ReaderPages extends View {
     private int ink = Color.BLACK;
     private boolean doubleColumn;
     private int anchor;
+    private int chapter = -1;
     private int current;
     private Sheet layout;
     private int oldPage;
@@ -50,9 +52,10 @@ final class ReaderPages extends View {
     private int direction;
     private ReadingSettings.Flip mode = ReadingSettings.Flip.COVER;
 
-    ReaderPages(Context context, Actions actions) {
+    ReaderPages(Context context, ReaderHighlight highlight, Actions actions) {
         super(context);
         this.actions = actions;
+        this.highlight = highlight;
         setClickable(true);
         setFocusable(true);
         setOnClickListener(v -> actions.menu());
@@ -76,9 +79,10 @@ final class ReaderPages extends View {
         invalidate();
     }
 
-    void show(CharSequence text, int offset, int step) {
+    void show(int chapter, CharSequence text, int offset, int step) {
         Sheet previous = layout;
         int previousPage = current;
+        this.chapter = chapter;
         content = text;
         anchor = Math.max(0, Math.min(offset, text.length()));
         rebuild();
@@ -109,7 +113,9 @@ final class ReaderPages extends View {
     }
 
     int position() { return anchor; }
+    int pageStart() { return layout.offset(current); }
     boolean hasLayout() { return layout != null; }
+    boolean shows(int offset) { return layout != null && layout.pageFor(offset) == current; }
     int pageIndex() { return current; }
     int pageCount() { return layout == null ? 1 : layout.count(); }
 
@@ -140,7 +146,7 @@ final class ReaderPages extends View {
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(false)
                 .setBreakStrategy(LineBreaker.BREAK_STRATEGY_SIMPLE).setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
                 .setLineSpacing(0, spacing).build();
-        layout = new Sheet(lines, height, inset, gap, columns);
+        layout = new Sheet(chapter, lines, height, inset, gap, columns);
         current = layout.pageFor(anchor);
         invalidate();
         actions.pagesChanged();
@@ -151,9 +157,10 @@ final class ReaderPages extends View {
     private static final class Sheet {
         final StaticLayout text;
         final int[] firstLine;
-        final int left, gap, columns;
+        final int chapter, left, gap, columns;
 
-        Sheet(StaticLayout text, int height, int left, int gap, int columns) {
+        Sheet(int chapter, StaticLayout text, int height, int left, int gap, int columns) {
+            this.chapter = chapter;
             this.text = text;
             this.left = left;
             this.gap = gap;
@@ -288,6 +295,7 @@ final class ReaderPages extends View {
             canvas.clipRect(0, 0, sheet.text.getWidth(), endY - startY);
             canvas.translate(0, -startY);
             sheet.text.draw(canvas);
+            highlight.draw(canvas, sheet.chapter, sheet.text);
             canvas.restore();
         }
         canvas.restore();

@@ -926,7 +926,7 @@ public final class MainActivity extends Activity {
         if (current == null || reader == null || state == null || !current.id.equals(state.bookId)) return;
         if (state.chapter < 0 || state.chapter >= current.chapterCount()) return;
         showLayer(Layer.TEXT);
-        reader.goToOffset(state.chapter, Math.max(0, state.offset));
+        reader.goToOffset(state.chapter, state.sentenceStart());
     }
 
     private void installVoiceData() {
@@ -972,6 +972,7 @@ public final class MainActivity extends Activity {
 
     private void refreshListenControls() {
         boolean active = hasListeningSession();
+        if (reader != null) reader.setReadAloudState(listenState, resumed && layer == Layer.TEXT);
         if (menu != null) menu.setListeningToBook(active && current != null && listenState.isFor(current.id));
         if (!active) {
             if (listenFloat != null && listenFloat.getParent() instanceof ViewGroup) {
@@ -1150,6 +1151,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() {
         resumed = false;
+        if (reader != null) reader.setReadAloudState(listenState, false);
         settings.stopAutoRead();
         clock.removeCallbacks(autoPage);
         if (reader != null) reader.flushPosition();

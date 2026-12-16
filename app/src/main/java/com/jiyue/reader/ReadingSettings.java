@@ -14,20 +14,22 @@ final class ReadingSettings {
     enum Flip { COVER, SLIDE, CURL, NONE, SCROLL }
 
     enum Paper {
-        WHITE("白纸", 0xFFF6F6F6, 0xFF262626),
-        NIGHT("夜色", 0xFF1A1A1A, 0xFFB2B2B2),
-        BLACK("纯黑", 0xFF000000, 0xFFB2B2B2),
-        JADE("青玉",  0xFFD2E4D2, 0xFF132013),
-        KRAFT("牛皮纸", 0xFFC9B282, 0xFF302303),
-        WOOD("木色",  0xFFD2A679, 0xFF302303);
+        WHITE("白纸", 0xFFF6F6F6, 0xFF262626, 0xFFED424B),
+        NIGHT("夜色", 0xFF1A1A1A, 0xFFB2B2B2, 0xFFFF4D55),
+        BLACK("纯黑", 0xFF000000, 0xFFB2B2B2, 0xFFFF4D55),
+        JADE("青玉",  0xFFD2E4D2, 0xFF132013, 0xFF2E8B57),
+        KRAFT("牛皮纸", 0xFFC9B282, 0xFF302303, 0xFF986600),
+        WOOD("木色",  0xFFD2A679, 0xFF302303, 0xFF844E00);
 
         final String label;
         final int paper;
         final int ink;
-        Paper(String label, int paper, int ink) {
+        final int highlight;
+        Paper(String label, int paper, int ink, int highlight) {
             this.label = label;
             this.paper = paper;
             this.ink = ink;
+            this.highlight = highlight;
         }
         boolean dark() { return this == NIGHT || this == BLACK; }
     }
@@ -143,6 +145,7 @@ final class ReadingSettings {
         reader.applyStyle(background(), foreground(), FONTS[font], size, marginDp,
                 LINES[lineStep], flip, singleHand);
         reader.setDoubleColumn(dual && flip != Flip.SCROLL);
+        reader.setHighlightColor(paper.highlight);
         reader.setPaperTexture(paperTexture());
     }
 

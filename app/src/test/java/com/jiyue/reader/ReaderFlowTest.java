@@ -33,6 +33,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowActivity;
 import org.robolectric.shadows.ShadowDialog;
@@ -74,6 +75,76 @@ public class ReaderFlowTest {
 
     @After public void closeActivity() {
         if (controller != null) controller.pause().stop().destroy();
+    }
+
+    @Test public void serviceHighlightsTheVisibleBookOnlyAfterPlaybackStarts() throws Exception {
+        ReaderPages pages = (ReaderPages) find(ReaderPages.class::isInstance);
+        ReadAloudService.Client client = ReflectionHelpers.getField(activity, "readAloudClient");
+        String text = Book.load(activity, id).readLocalText(0);
+        int at = text.indexOf("沿着");
+        assertTrue(at > 0);
+        Bitmap normal = render(pages);
+        for (ReadAloudState.Phase phase : new ReadAloudState.Phase[]{
+                ReadAloudState.Phase.PREPARING, ReadAloudState.Phase.PLAYING,
+                ReadAloudState.Phase.PAUSED, ReadAloudState.Phase.ERROR,
+                ReadAloudState.Phase.FINISHED, ReadAloudState.Phase.IDLE}) {
+            client.onReadAloudState(new ReadAloudState(phase, id, "山间", "第1章 山间",
+                    "沿着山间的小路慢慢走，", "", 0, 3, at, 1, false, text.length(), text));
+            boolean marked = phase == ReadAloudState.Phase.PLAYING || phase == ReadAloudState.Phase.PAUSED;
+            assertEquals(phase.name(), marked, !normal.sameAs(render(pages)));
+        }
+        client.onReadAloudState(new ReadAloudState(ReadAloudState.Phase.PLAYING, "other",
+                "山间", "第1章 山间", "沿着山间", "", 0, 3, at, 1, false, text.length(), text));
+        assertTrue(normal.sameAs(render(pages)));
+        assertEquals(0, pages.position());
+        assertNull(library.listenBookmark(id));
+    }
+
+    @Test public void doubleColumnUsesTheVisiblePageStartAndDoesNotFollowManualNavigation() throws Exception {
+        ReadingView reader = (ReadingView) find(ReadingView.class::isInstance);
+        ReaderPages pages = (ReaderPages) find(ReaderPages.class::isInstance);
+        reader.setDoubleColumn(true);
+        String text = Book.load(activity, id).readLocalText(0);
+        reader.goToOffset(0, 30);
+        assertEquals(30, pages.position());
+        assertEquals(0, reader.visiblePosition().offset);
+        int pageCount = pages.pageCount();
+        assertTrue(pageCount > 1);
+        pages.turn(1);
+        int nextPage = pages.pageStart();
+        reader.goToOffset(0, 0);
+        Bitmap plain = render(pages);
+        int start = text.lastIndexOf("沿着", nextPage - 1);
+        int next = text.indexOf("沿着", nextPage);
+        ReadAloudState first = playing(text, start);
+        ReadAloudState second = playing(text, next);
+        reader.setReadAloudState(first, true);
+        Bitmap marked = render(pages);
+        int half = plain.getWidth() / 2;
+        assertTrue(Bitmap.createBitmap(plain, 0, 0, half, plain.getHeight()).sameAs(
+                Bitmap.createBitmap(marked, 0, 0, half, marked.getHeight())));
+        assertFalse(plain.sameAs(marked));
+        assertEquals(pageCount, pages.pageCount());
+        reader.setReadAloudState(ReadAloudState.preparing(id, "", "", 0, 3, next, 1), true);
+        assertEquals(0, pages.pageIndex());
+        reader.setReadAloudState(second, true);
+        assertEquals(1, pages.pageIndex());
+        assertEquals(next, pages.position());
+        reader.turnPage(-1);
+        reader.setReadAloudState(playing(text, second.neighborOffset(1)), true);
+        assertEquals(0, pages.pageIndex());
+    }
+
+    private ReadAloudState playing(String text, int at) {
+        SpeechSegmenter.Segment segment = SpeechSegmenter.firstAtOrAfter(text, at, JiyueSpeech.MAX_LENGTH);
+        return new ReadAloudState(ReadAloudState.Phase.PLAYING, id, "山间", "第1章 山间",
+                segment.text, "", 0, 3, segment.start, 1, false, text.length(), text);
+    }
+
+    private static Bitmap render(View view) {
+        Bitmap image = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(image));
+        return image;
     }
 
     @Test public void edgeTurnsAndCenterMenuPreservePositionAcrossStyleAndRelaunch() throws Exception {

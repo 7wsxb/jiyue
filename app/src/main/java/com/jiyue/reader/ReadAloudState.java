@@ -9,6 +9,8 @@ final class ReadAloudState {
     final int chapter, chapterCount, offset;
     // The actual loaded text length. An online book's index only has chapter weights.
     final int textLength;
+    // Shared immutable chapter, never reread from disk or network for the player.
+    final String chapterText;
     final float speed;
     final boolean voiceMissing;
 
@@ -22,6 +24,13 @@ final class ReadAloudState {
     ReadAloudState(Phase phase, String bookId, String bookTitle, String chapterTitle,
                    String sentence, String message, int chapter, int chapterCount, int offset,
                    float speed, boolean voiceMissing, int textLength) {
+        this(phase, bookId, bookTitle, chapterTitle, sentence, message, chapter, chapterCount,
+                offset, speed, voiceMissing, textLength, "");
+    }
+
+    ReadAloudState(Phase phase, String bookId, String bookTitle, String chapterTitle,
+                   String sentence, String message, int chapter, int chapterCount, int offset,
+                   float speed, boolean voiceMissing, int textLength, String chapterText) {
         this.phase = phase;
         this.bookId = bookId == null ? "" : bookId;
         this.bookTitle = bookTitle == null ? "" : bookTitle;
@@ -32,6 +41,7 @@ final class ReadAloudState {
         this.chapterCount = chapterCount;
         this.offset = offset;
         this.textLength = textLength;
+        this.chapterText = chapterText;
         this.speed = speed;
         this.voiceMissing = voiceMissing;
     }
@@ -55,7 +65,45 @@ final class ReadAloudState {
 
     ReadAloudState withSpeed(float value) {
         return new ReadAloudState(phase, bookId, bookTitle, chapterTitle, sentence, message,
-                chapter, chapterCount, offset, value, voiceMissing, textLength);
+                chapter, chapterCount, offset, value, voiceMissing, textLength, chapterText);
+    }
+
+    // The bookmark includes the segment's leading whitespace. The spoken text does not.
+    int sentenceStart() {
+        int at = Math.max(0, offset);
+        while (at < chapterText.length() && SpeechSegmenter.isWhitespace(chapterText.charAt(at))) at++;
+        return at;
+    }
+
+    boolean matchesSentence(CharSequence text) {
+        int start = sentenceStart();
+        if (sentence.isEmpty() || start > text.length() - sentence.length()) return false;
+        for (int i = 0; i < sentence.length(); i++) {
+            if (sentence.charAt(i) != text.charAt(start + i)) return false;
+        }
+        return true;
+    }
+
+    boolean continuesAfter(ReadAloudState previous) {
+        if (previous.chapterText.isEmpty() || !matchesSentence(chapterText)) return false;
+        int next = previous.neighborOffset(1);
+        if (chapter == previous.chapter) return next == sentenceStart();
+        if (chapter != previous.chapter + 1 || next >= 0) return false;
+        for (int i = 0; i < offset; i++) {
+            if (!SpeechSegmenter.isWhitespace(chapterText.charAt(i))) return false;
+        }
+        return true;
+    }
+
+    // Anchor within an adjacent utterance. The session resolves the exact segment start
+    // using its own voice's length limit, including after a voice change while paused.
+    int neighborOffset(int direction) {
+        if (chapterText.isEmpty() || sentence.isEmpty()) return -1;
+        int at = direction < 0 ? offset - 1 : sentenceStart() + sentence.length();
+        while (at >= 0 && at < chapterText.length() && SpeechSegmenter.isWhitespace(chapterText.charAt(at))) {
+            at += direction < 0 ? -1 : 1;
+        }
+        return at >= 0 && at < chapterText.length() ? at : -1;
     }
 
     boolean isFor(String book) {

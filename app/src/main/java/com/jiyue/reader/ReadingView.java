@@ -86,6 +86,8 @@ public final class ReadingView extends FrameLayout {
     private final TextClock clock;
     private final BatteryIcon battery;
     private final FrameLayout body;
+    private final ReaderHighlight highlight = new ReaderHighlight();
+    private ReadAloudState lastSpoken;
     private final ReaderPages pages;
     private final ScrollChapters scroll;
     private final ProgressBar loading;
@@ -167,7 +169,7 @@ public final class ReadingView extends FrameLayout {
                 null, new ColorDrawable(Color.WHITE)));
         download.setOnClickListener(v -> listener.onManualDownload());
         composeBars();
-        pages = new ReaderPages(context, new ReaderPages.Actions() {
+        pages = new ReaderPages(context, highlight, new ReaderPages.Actions() {
             @Override public void menu() { ReadingView.this.listener.onPageTapped(); }
             @Override public boolean turn(int direction) { return turnPage(direction); }
             @Override public void pagesChanged() {
@@ -177,7 +179,7 @@ public final class ReadingView extends FrameLayout {
                 }
             }
         });
-        scroll = new ScrollChapters(context, book, this::onScrollPosition);
+        scroll = new ScrollChapters(context, book, highlight, this::onScrollPosition);
         scroll.setOnClickListener(v -> this.listener.onPageTapped());
         scroll.setVisibility(GONE);
         body.addView(scroll);
@@ -284,7 +286,7 @@ public final class ReadingView extends FrameLayout {
                 scroll.show(displayed, sectionText, anchor);
             } else {
                 scroll.clear();
-                pages.show(sectionText, anchor, 0);
+                pages.show(displayed, sectionText, anchor, 0);
             }
             scheduleAheadAfterFrame();
         }
@@ -312,6 +314,45 @@ public final class ReadingView extends FrameLayout {
 
     public int navigationChapter() { return targetChapter; }
 
+    void setHighlightColor(int color) {
+        highlight.setColor(color);
+        pages.invalidate();
+        scroll.invalidate();
+    }
+
+    void setReadAloudState(ReadAloudState state, boolean follow) {
+        if (closed) return;
+        boolean active = state != null && state.isFor(book.id) && state.isActive();
+        boolean preparing = active && state.phase == ReadAloudState.Phase.PREPARING;
+        ReadAloudState next = active && !preparing && !state.sentence.isEmpty() ? state : null;
+        if (highlight.set(next)) {
+            pages.invalidate();
+            scroll.invalidate();
+        }
+
+        // Keep the previous position across synthesis, but don't display the next sentence
+        // until playback starts. Only advance from a sentence the reader is still looking at.
+        ReadAloudState previous = lastSpoken;
+        if (!follow || !active || state.phase == ReadAloudState.Phase.PAUSED) {
+            lastSpoken = null;
+            return;
+        }
+        if (preparing) return;
+        lastSpoken = next;
+        if (previous == null || next == null || previous == next || pendingRead || applying
+                || !next.continuesAfter(previous)) return;
+        if (isScrolling()) {
+            if (!scroll.shows(previous)) return;
+            if (scroll.follow(next)) return;
+        } else {
+            if (displayed != previous.chapter || !previous.matchesSentence(sectionText)
+                    || !pages.shows(previous.sentenceStart())) return;
+            if (next.chapter == displayed && (!next.matchesSentence(sectionText)
+                    || pages.shows(next.sentenceStart()))) return;
+        }
+        goToOffset(next.chapter, next.sentenceStart());
+    }
+
     public void goToChapter(int chapter) { goToPosition(chapter, 0f); }
 
     /** Moves the reading view to one exact original-text offset without touching read-aloud state. */
@@ -336,10 +377,11 @@ public final class ReadingView extends FrameLayout {
         if (closed || displayed < 0 || pendingRead || applying) return null;
         int offset;
         if (isScrolling()) {
-            offset = Math.max(0, Math.min(anchor, sectionText.length()));
+            offset = scroll.firstVisibleOffset();
+            if (offset < 0) return null;
         } else {
             if (!pages.hasLayout()) return null;
-            offset = Math.max(0, Math.min(pages.position(), sectionText.length()));
+            offset = pages.pageStart();
         }
         SpeechSegmenter.Segment segment = SpeechSegmenter.firstAtOrAfter(
                 sectionText, offset, ReadAloudPreferences.selectedVoice(getContext()).segmentLength());
@@ -362,6 +404,7 @@ public final class ReadingView extends FrameLayout {
 
     public void goToPosition(int chapter, float fraction) {
         if (closed || chapter < 0 || chapter >= book.chapterCount()) return;
+        lastSpoken = null;
         float target = Math.max(0f, Math.min(1f, fraction));
         if (chapter == displayed && !pendingRead) {
             anchor = Math.round(target * sectionText.length());
@@ -378,6 +421,7 @@ public final class ReadingView extends FrameLayout {
 
     public boolean turnPage(int direction) {
         if (closed || direction == 0) return false;
+        lastSpoken = null;
         if (pendingRead) return true;
         if (displayed < 0) return false;
         int step = direction < 0 ? -1 : 1;
@@ -455,7 +499,7 @@ public final class ReadingView extends FrameLayout {
         heading.setText(book.chapterTitle(target));
         applying = true;
         if (isScrolling()) scroll.show(target, sectionText, anchor);
-        else pages.show(sectionText, anchor, step);
+        else pages.show(target, sectionText, anchor, step);
         applying = false;
         loading.setVisibility(GONE);
         listener.onChapterChanged(target);
@@ -614,6 +658,7 @@ public final class ReadingView extends FrameLayout {
         float dx = event.getX() - startX, dy = event.getY() - startY;
         if (dx * dx + dy * dy > touchSlop * touchSlop) dragMoved = true;
         if (isScrolling()) {
+            if (dragMoved) lastSpoken = null;
             super.dispatchTouchEvent(event);
             if (action == MotionEvent.ACTION_DOWN) stoppedFling = scroll.caughtFling();
         }

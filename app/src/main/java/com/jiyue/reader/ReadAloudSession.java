@@ -332,6 +332,6 @@ final class ReadAloudSession {
 
     private void publish() {
         listener.onState(new ReadAloudState(phase, bookId, bookTitle, chapterTitle, sentence, message,
-                chapter, chapterCount, offset, speed, voiceMissing, text.length()));
+                chapter, chapterCount, offset, speed, voiceMissing, text.length(), text));
     }
 }

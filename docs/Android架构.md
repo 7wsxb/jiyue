@@ -76,6 +76,12 @@ TXT 以流式方式解码，支持 UTF-8、GB18030 和带 BOM 的 UTF-16。EPUB 
 
 `ReadingView` 处理阅读手势与逐节载入。`ReadingMenu.Callbacks` 将翻章、拖动进度、切换夜间模式和返回书架交给 Activity。`ChapterDirectory` 定位当前节，`SettingsPanel` 将字号、边距和纸色等变化应用到正文预览。正文与浮层分别处理系统栏和刘海安全边距。自动阅读定时器仅在应用处于前台且正文可见时推进，速度偏好跨会话保存。[阅读控件](../app/src/main/java/com/jiyue/reader/ReadingView.java) · [阅读菜单](../app/src/main/java/com/jiyue/reader/ReadingMenu.java) · [外观偏好](../app/src/main/java/com/jiyue/reader/ReadingSettings.java)
 
+### 正文朗读高亮
+
+`ReadAloudSession` 发布当前章原文、片段起点和朗读文本。`MainActivity` 收到状态后调用 `ReadingView.setReadAloudState`。播放和暂停时，阅读器先核对书籍 ID，再由 [ReaderHighlight](../app/src/main/java/com/jiyue/reader/ReaderHighlight.java) 按章序和原文位置校验片段，复用分页或滚屏已有的排版逐行绘制。准备、出错或结束时清除色块。调整字号、切换双栏或改变窗口大小后，按新布局重新计算坐标。
+
+只有当 Activity 在前台显示正文、上一片段的起点仍可见且新旧片段相邻时，阅读器才会跟随播放位置移动。`ReadAloudState.continuesAfter` 同时处理章内相邻和跨章衔接。手动翻页、拖动滚屏、跳章或离开正文都会中断这次跟随。滚屏重新定位时，`ScrollChapters` 先处理旧的惯性滚动，避免首帧把目标行带回原处。[坐标约定](书库与阅读接口.md#听书位置与阅读位置)
+
 ## 离线听书
 
 [ReadingMenu](../app/src/main/java/com/jiyue/reader/ReadingMenu.java) 根据当前书籍 ID 和会话状态切换「听」入口与两个快捷操作。`MainActivity` 通过服务回调更新 [ReadAloudFloat](../app/src/main/java/com/jiyue/reader/ReadAloudFloat.java)，将它挂在当前 Activity 的内容容器上。正文和书架共用同一会话。打开目录、设置、听书面板或拖动阅读进度时暂时隐藏悬浮条，会话结束时移除。悬浮条只在应用内显示，无需系统悬浮窗权限。
@@ -92,6 +98,7 @@ TXT 以流式方式解码，支持 UTF-8、GB18030 和带 BOM 的 UTF-16。EPUB 
 
 | 需要回归的行为 | 代表性测试 |
 | --- | --- |
+| 正文高亮范围、双栏跟页、跨章与滚屏首帧 | [ReaderHighlightTest](../app/src/test/java/com/jiyue/reader/ReaderHighlightTest.java) · [ReaderFlowTest](../app/src/test/java/com/jiyue/reader/ReaderFlowTest.java) · [ScrollPositionTest](../app/src/test/java/com/jiyue/reader/ScrollPositionTest.java) |
 | 导入缓存、书架操作与续读 | [BookImportCacheTest](../app/src/test/java/com/jiyue/reader/BookImportCacheTest.java) · [LibraryShelfTest](../app/src/test/java/com/jiyue/reader/LibraryShelfTest.java) · [ReaderFlowTest](../app/src/test/java/com/jiyue/reader/ReaderFlowTest.java) |
 | 搜索排序、逐源状态和版本选择 | [NovelSearchTest](../app/src/test/java/com/jiyue/reader/NovelSearchTest.java) · [ShelfOnlineTest](../app/src/test/java/com/jiyue/reader/ShelfOnlineTest.java) |
 | 在线阅读、补章和换源 | [OnlineBookFlowTest](../app/src/test/java/com/jiyue/reader/OnlineBookFlowTest.java) · [NovelDownloaderTest](../app/src/test/java/com/jiyue/reader/NovelDownloaderTest.java) · [OnlineSourceSwitchTest](../app/src/test/java/com/jiyue/reader/OnlineSourceSwitchTest.java) |
