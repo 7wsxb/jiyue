@@ -118,12 +118,16 @@ public class ReadAloudFlowTest {
         assertNotNull(label("阅读位置 · 第1章 开始"));
     }
 
-    @Test public void startCollapsesToPlayerAndPausedCoverReopensBookFromShelf() throws Exception {
+    @Test public void startStaysFullScreenUntilCollapsedAndPausedCoverReopensBookFromShelf() throws Exception {
         tapPage();
         click("听书");
         click("从当前页听");
         assertNotNull(label("收起听书面板"));
         state(ReadAloudState.Phase.PLAYING, book.id, 0);
+        assertNotNull(label("收起听书面板"));
+        assertNotNull(label("暂停"));
+        assertNull(player());
+        click("收起听书面板");
         assertNull(label("收起听书面板"));
         assertNotNull(label("暂停听书"));
         state(ReadAloudState.Phase.PAUSED, book.id, 0);

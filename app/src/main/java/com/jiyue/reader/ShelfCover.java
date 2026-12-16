@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /** Shows the book's thumbnail, or a typeset jacket until a thumbnail is available. */
@@ -52,6 +53,7 @@ final class ShelfCover extends View {
     private int cloth = CLOTH[0];
     private Runnable pending;
     private NovelSearch.Source coverSource;
+    private Consumer<Bitmap> onThumbnail;
 
     ShelfCover(Context context) {
         super(context);
@@ -67,8 +69,17 @@ final class ShelfCover extends View {
         setClipToOutline(true);
     }
 
+    static int jacketColor(String id) {
+        return CLOTH[Math.floorMod(id.hashCode(), CLOTH.length)];
+    }
+
     void bind(String bookId, String bookTitle) {
         bind(bookId, bookTitle, null);
+    }
+
+    void onThumbnail(Consumer<Bitmap> listener) {
+        onThumbnail = listener;
+        if (image != null) listener.accept(image);
     }
 
     void bindSearchResult(String bookTitle, NovelSearch.Hit edition) {
@@ -83,7 +94,7 @@ final class ShelfCover extends View {
         id = bookId;
         title = bookTitle;
         image = CACHE.get(id);
-        cloth = CLOTH[Math.floorMod(id.hashCode(), CLOTH.length)];
+        cloth = jacketColor(id);
         int count = title.codePointCount(0, title.length());
         int lines = count <= 4 ? 1 : count <= 8 ? 2 : 3;
         int perLine = Math.min(4, (count + lines - 1) / lines);
@@ -138,6 +149,7 @@ final class ShelfCover extends View {
                     if (pending != this) return;
                     pending = null;
                     image = result;
+                    if (image != null && onThumbnail != null) onThumbnail.accept(image);
                     if (image != null) invalidate();
                 });
             }

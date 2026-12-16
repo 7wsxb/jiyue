@@ -54,3 +54,29 @@ class VocoderTest(unittest.TestCase):
         np.testing.assert_allclose(power, 1e4)
         frames[:, 44] = 0
         self.assertLess(abs(np.corrcoef(render(frames)[80:], render(frames)[:-80])[0, 1]), .05)
+
+    def test_bandlimited_periodic_excitation(self):
+        frames = np.zeros((400, 50))
+        frames[:, 0] = 4
+        frames[:, 41] = np.log(239)
+        frames[:, 44] = 1
+        frames[:, 45:] = -200
+        y = render(frames)
+        self.assertEqual(len(y), 400 * HOP)
+        middle = y[8000:24000].astype(np.float64)
+        spec = abs(np.fft.rfft(middle))
+        fundamental = 239
+        peak = spec[fundamental]
+        self.assertGreater(peak, 0)
+        self.assertLess(spec[6201], spec.max() * 10**(-75/20))
+        self.assertAlmostEqual(spec[25 * fundamental] / peak,
+                               np.sinc(25*239/16000)**2, delta=.015)
+        short = render(frames[:1])
+        self.assertEqual(len(short), HOP)
+        self.assertTrue(np.isfinite(short).all())
+        clear_a = frames.copy()
+        clear_b = frames.copy()
+        clear_a[:, 44] = clear_b[:, 44] = 0
+        clear_a[:, 41] = np.log(120)
+        clear_b[:, 41] = np.log(300)
+        np.testing.assert_array_equal(render(clear_a), render(clear_b))

@@ -33,6 +33,7 @@ public final class JiyueSpeechTest {
 
     private final class Output implements SpeechPcmPlayer.Output {
         final List<Short> samples = new CopyOnWriteArrayList<>();
+        final List<Float> factors = new CopyOnWriteArrayList<>();
         volatile boolean started, closed, discarded;
         volatile int head;
         int calls;
@@ -45,6 +46,7 @@ public final class JiyueSpeechTest {
             return 1;
         }
         @Override public void start() { started = true; }
+        @Override public void setSpeed(float factor) { factors.add(factor); }
         @Override public long played() {
             if (manualHead) return head;
             return started && samples.size() >= bufferFrames() ? samples.size() : 0;
@@ -96,7 +98,8 @@ public final class JiyueSpeechTest {
 
     private void speak(String text, int sid, float speed) {
         speech.speak(text, sid, speed, () -> events.add(text + "开始"),
-                () -> events.add(text + "完成"), () -> events.add(text + "错误"));
+                () -> events.add(text + "完成"), () -> events.add(text + "变速失败"),
+                () -> events.add(text + "错误"));
     }
 
     private void pump() {
@@ -140,6 +143,31 @@ public final class JiyueSpeechTest {
         await(() -> events.contains("后续完成"));
         assertEquals(Arrays.asList("流式/0/1.0", "后续/0/1.0"), generated);
         assertEquals(Arrays.asList("流式开始", "流式完成", "后续开始", "后续完成"), events);
+    }
+
+    @Test public void liveSpeedIsRelativeToSynthesisAndDoesNotCarryOverToTheNextJob() throws Exception {
+        manualHead = true;
+        speak("当前", 0, .75f);
+        speech.prepareNext("后续", 0, .75f);
+        await(() -> generated.size() == 2 && !outputs.isEmpty() && outputs.get(0).started);
+        Output current = outputs.get(0);
+        current.head = 1;
+        await(() -> events.contains("当前开始"));
+        assertTrue(speech.changeSpeed(2f));
+        await(() -> current.factors.size() == 1 && generated.contains("后续/0/2.0"));
+        assertTrue(speech.changeSpeed(1.5f));
+        await(() -> current.factors.size() == 2 && generated.contains("后续/0/1.5"));
+        assertEquals(Arrays.asList(2f / .75f, 2f), current.factors);
+        assertEquals(1, outputs.size());
+        assertFalse(current.closed);
+        assertEquals(Collections.singletonList("当前开始"), events);
+        current.head = 2;
+        await(() -> events.contains("当前完成"));
+        manualHead = false;
+        speak("后续", 0, 1.5f);
+        await(() -> events.contains("后续完成"));
+        assertEquals(Arrays.asList("当前/0/0.75", "后续/0/0.75", "后续/0/2.0", "后续/0/1.5"), generated);
+        assertTrue(outputs.get(1).factors.isEmpty());
     }
 
     @Test public void lookaheadRequiresSameTextVoiceAndSpeed() throws Exception {

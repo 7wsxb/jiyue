@@ -328,9 +328,17 @@ public final class ReadAloudService extends Service {
         if (!destroyed && session != null && state.isActive()) session.previousChapter();
     }
 
+    boolean seekTo(String bookId, int chapter, int offset) {
+        if (destroyed || session == null || !state.isActive() || !state.isFor(bookId)) return false;
+        session.seekTo(chapter, offset);
+        return true;
+    }
+
     void setSpeed(float value) {
         if (destroyed) return;
-        speed = ReadAloudPreferences.normalize(value);
+        float selected = ReadAloudPreferences.normalize(value);
+        if (speed == selected) return;
+        speed = selected;
         ReadAloudPreferences.saveSpeed(this, speed);
         if (session != null) {
             session.setSpeed(speed);
@@ -537,6 +545,12 @@ public final class ReadAloudService extends Service {
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     @Override public void onStart(String id) {
                         main.post(() -> onUtteranceStart(id));
+                    }
+
+                    @Override public void onRangeStart(String id, int start, int end, int frame) {
+                        main.post(() -> {
+                            if (!destroyed && session != null) session.onSentenceRange(id, start);
+                        });
                     }
 
                     @Override public void onDone(String id) {
@@ -1010,12 +1024,14 @@ public final class ReadAloudService extends Service {
 
     private void onUtteranceStart(String id) {
         if (destroyed) return;
-        if (id != null && id.equals(activeUtteranceId)) {
-            long delay = Math.min(180000L, Math.max(20000L,
-                    15000L + (long) (activeUtteranceLength * 600L / Math.max(0.5f, speed))));
-            armTimeout(id, delay);
-        }
+        if (id != null && id.equals(activeUtteranceId)) armPlaybackTimeout(id);
         if (session != null) session.onSentenceStart(id);
+    }
+
+    private void armPlaybackTimeout(String id) {
+        long delay = Math.min(180000L, Math.max(20000L,
+                15000L + (long) (activeUtteranceLength * 600L / Math.max(0.5f, speed))));
+        armTimeout(id, delay);
     }
 
     private void onUtteranceDone(String id) {
@@ -1046,6 +1062,14 @@ public final class ReadAloudService extends Service {
             if (tts != null) tts.setSpeechRate(value);
         }
 
+        @Override public boolean changeSpeed(float value) {
+            if (localSpeech == null || !selectedVoice.builtIn() || !localSpeech.changeSpeed(value)) return false;
+            if (state.phase == ReadAloudState.Phase.PLAYING && activeUtteranceId != null) {
+                armPlaybackTimeout(activeUtteranceId);
+            }
+            return true;
+        }
+
         @Override public boolean speak(String text, String utteranceId) {
             if (destroyed || !ttsReady || (!selectedVoice.builtIn() && tts == null)) return false;
             clearTimeout();
@@ -1055,6 +1079,9 @@ public final class ReadAloudService extends Service {
                 if (localSpeech == null) localSpeech = new JiyueSpeech(main, getAssets());
                 localSpeech.speak(text, selectedVoice.sid, speed,
                         () -> onUtteranceStart(utteranceId), () -> onUtteranceDone(utteranceId),
+                        () -> {
+                            if (session != null) session.restartUtterance(utteranceId);
+                        },
                         () -> {
                             if (utteranceId.equals(activeUtteranceId) && session != null) {
                                 session.fail("内置语音朗读失败，请重试或切换到系统语音。", false);

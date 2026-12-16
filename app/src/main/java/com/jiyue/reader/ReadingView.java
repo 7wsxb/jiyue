@@ -10,8 +10,6 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.os.BatteryManager;
 import android.os.Handler;
 import android.os.Looper;
@@ -63,7 +61,6 @@ public final class ReadingView extends FrameLayout {
         void onPageTapped();
         default void onReaderBack() { onPageTapped(); }
         default void onBookProgress(float fraction) {}
-        default void onManualDownload() {}
     }
 
     private final Book book;
@@ -82,7 +79,6 @@ public final class ReadingView extends FrameLayout {
     private final LinearLayout header, footer;
     private final TextView heading, pageCount, percentage;
     private final TextView back;
-    private final Button download;
     private final TextClock clock;
     private final BatteryIcon battery;
     private final FrameLayout body;
@@ -112,7 +108,6 @@ public final class ReadingView extends FrameLayout {
     private Runnable reloadChapter;
     private boolean touchCandidate, multiplePointers, dragMoved, stoppedFling;
     private boolean onBackButton;
-    private boolean onHeaderControl;
     private float startX, startY;
 
     public ReadingView(Context context, Book book, int initialChapter, int initialOffset, Listener listener) {
@@ -160,14 +155,6 @@ public final class ReadingView extends FrameLayout {
         back.setFocusable(true);
         header.addView(back, dp(23), Ui.MATCH);
         header.addView(heading, Ui.weight());
-        download = new Button(context, null, android.R.attr.textViewStyle);
-        download.setText("下载");
-        download.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, percentage.getTextSize());
-        download.setGravity(Gravity.CENTER);
-        download.setSingleLine();
-        download.setBackground(new RippleDrawable(ColorStateList.valueOf(0x337f7f7f),
-                null, new ColorDrawable(Color.WHITE)));
-        download.setOnClickListener(v -> listener.onManualDownload());
         composeBars();
         pages = new ReaderPages(context, highlight, new ReaderPages.Actions() {
             @Override public void menu() { ReadingView.this.listener.onPageTapped(); }
@@ -214,15 +201,10 @@ public final class ReadingView extends FrameLayout {
         footer.removeAllViews();
         while (header.getChildCount() > 2) header.removeViewAt(2);
         boolean online = book.isOnline();
-        download.setVisibility(online ? VISIBLE : GONE);
         LinearLayout bar;
         if (isScrolling() || online) {
             footer.setVisibility(isScrolling() ? GONE : VISIBLE);
             bar = header;
-            if (online) {
-                bar.addView(download, dp(48), dp(28));
-                Ui.gap(bar, 6);
-            }
             bar.addView(percentage);
             if (!isScrolling()) footer.addView(pageCount);
         } else {
@@ -268,7 +250,6 @@ public final class ReadingView extends FrameLayout {
         int muted = Color.argb(155, Color.red(ink), Color.green(ink), Color.blue(ink));
         heading.setTextColor(muted);
         back.setTextColor(muted);
-        download.setTextColor(ink);
         pageCount.setTextColor(muted);
         percentage.setTextColor(muted);
         clock.setTextColor(muted);
@@ -646,14 +627,12 @@ public final class ReadingView extends FrameLayout {
             float x = event.getX() - getPaddingLeft();
             float y = event.getY() - getPaddingTop();
             onBackButton = x >= side && x < side + dp(48) && y >= 0 && y < header.getHeight();
-            onHeaderControl = onBackButton || (download.getVisibility() == VISIBLE
-                    && hit(download, event.getX(), event.getY()));
             touchCandidate = true;
             dragMoved = multiplePointers = stoppedFling = false;
             startX = event.getX();
             startY = event.getY();
         }
-        if (onHeaderControl) return super.dispatchTouchEvent(event);
+        if (onBackButton) return super.dispatchTouchEvent(event);
         if (action == MotionEvent.ACTION_POINTER_DOWN) multiplePointers = true;
         float dx = event.getX() - startX, dy = event.getY() - startY;
         if (dx * dx + dy * dy > touchSlop * touchSlop) dragMoved = true;
@@ -680,16 +659,6 @@ public final class ReadingView extends FrameLayout {
             }
         }
         return true;
-    }
-
-    private boolean hit(View view, float x, float y) {
-        int[] location = new int[2];
-        view.getLocationOnScreen(location);
-        int[] origin = new int[2];
-        getLocationOnScreen(origin);
-        float localX = x + origin[0], localY = y + origin[1];
-        return localX >= location[0] && localX < location[0] + view.getWidth()
-                && localY >= location[1] && localY < location[1] + view.getHeight();
     }
 
     @Override public boolean performClick() {

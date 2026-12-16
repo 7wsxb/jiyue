@@ -87,6 +87,7 @@ public class OnlineBookFlowTest {
     private ExecutorService parallelSite;
     private byte[] coverPng;
     private boolean eightChapterFixture;
+    private boolean holdFinalChapter;
     private boolean alternateSourceFixture;
     private boolean unavailableChapter503;
     private boolean firstChapterFailureFixture;
@@ -115,6 +116,9 @@ public class OnlineBookFlowTest {
     }
 
     @Test public void searchTwoSourcesSelectEditionRotateDuringDownloadAndReopenFromShelfOffline() throws Exception {
+        // Block a chapter beyond the two-chapter prefetch window so only the download owns it.
+        eightChapterFixture = true;
+        holdFinalChapter = true;
         startSite();
         controller = Robolectric.buildActivity(MainActivity.class).setup();
         activity = controller.get();
@@ -145,38 +149,68 @@ public class OnlineBookFlowTest {
         assertEquals(2, editions.getChildCount());
         await(() -> findText(panel, "渔村少年收到了一封来自远海的信。") != null);
         assertEquals(1, Collections.frequency(requests, "GET /shuhaige/other/"));
-        assertFalse(requests.contains("GET /one"));
+        assertFalse(requests.contains("GET /chapter/1"));
         RadioButton chosen = (RadioButton) find(editions, v -> v instanceof RadioButton
                 && ((RadioButton) v).getText().toString().startsWith("笔趣阁365"));
         assertNotNull(chosen);
         editions.check(chosen.getId());
-        await(() -> findText(panel, "木舟驶出港口。") != null);
+        await(() -> findText(panel, "第一章正文") != null);
         assertNull(findText(panel, "渔村少年收到了一封来自远海的信。"));
         assertTrue(requests.contains("GET /book/7/"));
         assertEquals(1, Collections.frequency(requests, "GET /newbook/7/"));
-        assertEquals(1, Collections.frequency(requests, "GET /one"));
+        assertEquals(1, requestCount("GET /chapter/1"));
         assertTrue(new Library(activity).books().isEmpty());
-        int beforeDownload = requests.size();
-        details.getButton(DialogInterface.BUTTON_NEUTRAL).performClick();
-        idle();
-        assertTrue(lastChapterRequested.await(5, TimeUnit.SECONDS));
+        assertNull(details.getButton(DialogInterface.BUTTON_NEUTRAL));
+        details.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        Library shelf = new Library(activity);
+        await(() -> !shelf.active().isEmpty() && label("第一章 出港") != null);
+        assertTrue(shelf.books().isEmpty());
+        assertNull(label("下载"));
+        assertNull(label("加书架"));
+        openReadingMenu();
+        View download = label("下载"), add = label("加书架");
+        assertNotNull(download);
+        assertNotNull(add);
+        int[] left = new int[2], right = new int[2];
+        download.getLocationOnScreen(left);
+        add.getLocationOnScreen(right);
+        assertTrue(left[0] + download.getWidth() <= right[0]);
+        assertEquals(left[1], right[1]);
+        assertTrue(right[0] > activity.findViewById(android.R.id.content).getWidth() / 2);
+        click("下载");
+        ActionSheet ranges = (ActionSheet) ShadowDialog.getLatestDialog();
+        assertEquals("下载全本", ranges.getButton(DialogInterface.BUTTON_POSITIVE).getText().toString());
+        ranges.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        await(() -> lastChapterRequested.getCount() == 0 && label("下载中") != null);
+        assertFalse(label("下载中").isEnabled());
         controller.recreate();
         activity = controller.get();
+        await(() -> label("下载中") != null);
+        assertTrue(shelf.books().isEmpty());
         allowLastChapter.countDown();
 
-        await(() -> label("第一章 出港") != null);
-        Library shelf = new Library(activity);
+        await(() -> label("已下载") != null);
+        assertFalse(label("已下载").isEnabled());
+        assertTrue(shelf.books().isEmpty());
+        assertEquals("离线", shelf.format(shelf.active()));
         Book book = Book.load(activity, shelf.active());
         assertEquals("海上来信", book.title);
-        assertEquals(2, book.chapterCount());
-        assertEquals("木舟驶出港口。", book.readChapter(0));
-        assertEquals("灯塔亮起来了。", book.readChapter(1));
-        assertEquals(Arrays.asList("GET /newbook/7/", "GET /one", "GET /two"),
-                requests.subList(beforeDownload, requests.size()));
+        assertEquals(8, book.chapterCount());
+        for (int i = 1; i <= book.chapterCount(); i++) {
+            assertTrue(book.readLocalText(i - 1).startsWith("第" + chineseNumber(i) + "章正文。"));
+            assertEquals(1, requestCount("GET /chapter/" + i));
+        }
 
         server.close();
-        activity.onBackPressed();
-        idle();
+        shelf.selectGroup(shelf.createGroup("其他书"));
+        click("加书架");
+        assertEquals(Collections.singletonList(book.id), shelf.books());
+        assertNotNull(label("去书架"));
+        assertNotNull(label("已下载"));
+        assertNotNull(label("第一章 出港"));
+        click("去书架");
+        assertEquals("", shelf.active());
+        assertEquals(1, ((ListView) view(ListView.class::isInstance)).getCount());
         controller.pause().stop().destroy();
         controller = Robolectric.buildActivity(MainActivity.class).setup();
         activity = controller.get();
@@ -185,6 +219,10 @@ public class OnlineBookFlowTest {
         chooseFirst(books);
         await(() -> label("第一章 出港") != null);
         assertEquals(book.id, new Library(activity).active());
+        openReadingMenu();
+        assertNotNull(label("去书架"));
+        assertNotNull(label("已下载"));
+        assertNull(label("加书架"));
     }
 
     @Test public void directReadingBoundsPrefetchAndCurrentChapterDownloadKeepsSourceBackedEarlierChapters() throws Exception {
@@ -232,7 +270,8 @@ public class OnlineBookFlowTest {
         for (int i = 2; i <= 3; i++) assertEquals(1,
                 Collections.frequency(directWindow, "GET /chapter/" + i));
         int chapterTwoReads = Collections.frequency(requests, "GET /chapter/2");
-        Book opened = Book.load(activity, new Library(activity).books().get(0));
+        assertTrue(new Library(activity).books().isEmpty());
+        Book opened = Book.load(activity, new Library(activity).active());
         assertEquals(8, opened.chapterCount());
         assertTrue(opened.readChapter(0).endsWith("详情摘录以后的最后一段。"));
 
@@ -249,7 +288,7 @@ public class OnlineBookFlowTest {
         ListView directory = (ListView) view(ListView.class::isInstance);
         directory.performItemClick(directory.getAdapter().getView(3, null, directory), 3,
                 directory.getItemIdAtPosition(3));
-        await(() -> ShadowDialog.getLatestDialog() != null
+        await(() -> ShadowDialog.getLatestDialog() != null && ShadowDialog.getLatestDialog() != details
                 && "重试当前书源".contentEquals(((ActionSheet) ShadowDialog.getLatestDialog())
                 .getButton(DialogInterface.BUTTON_NEUTRAL).getText()));
         assertEquals(0, new Library(activity).chapter(bookId));
@@ -271,6 +310,7 @@ public class OnlineBookFlowTest {
                 directory.getItemIdAtPosition(4));
         await(() -> label("第五章 出港") != null);
 
+        openReadingMenu();
         click("下载");
         ActionSheet download = (ActionSheet) ShadowDialog.getLatestDialog();
         assertTrue(download.getButton(DialogInterface.BUTTON_NEUTRAL).getText().toString().startsWith("从当前章"));
@@ -281,7 +321,11 @@ public class OnlineBookFlowTest {
         Book onlineBook = Book.load(activity, new Library(activity).active());
         await(() -> Book.chapterFile(onlineBook.directory(), 7).isFile());
         for (int i = 4; i < 8; i++) assertTrue(Book.chapterFile(onlineBook.directory(), i).isFile());
+        await(() -> label("下载") != null && label("下载").isEnabled());
+        assertNull(label("已下载"));
+        assertTrue(new Library(activity).books().isEmpty());
         assertNotNull(label("第五章 出港"));
+        click("收起阅读菜单");
 
         reading = view(v -> v instanceof ReadingView);
         assertNotNull(reading);
@@ -313,8 +357,9 @@ public class OnlineBookFlowTest {
         assertEquals(1, new Library(activity).chapter(bookId));
         assertTrue(new Library(activity).offset(bookId) > 0);
         server.close();
-        activity.onBackPressed();
-        idle();
+        openReadingMenu();
+        click("加书架");
+        click("去书架");
         ListView shelf = (ListView) view(ListView.class::isInstance);
         chooseFirst(shelf);
         await(() -> label("第二章 出港") != null);
@@ -379,8 +424,10 @@ public class OnlineBookFlowTest {
         int savedAt = shelf.offset(bookId);
         assertTrue(savedAt > complete.indexOf("岸边最后一盏灯"));
 
-        activity.onBackPressed();
-        idle();
+        assertTrue(shelf.books().isEmpty());
+        openReadingMenu();
+        click("加书架");
+        click("去书架");
         server.close();
         chooseFirst((ListView) view(ListView.class::isInstance));
         await(() -> readerContains("岸边最后一盏灯熄灭了"));
@@ -389,9 +436,43 @@ public class OnlineBookFlowTest {
         assertEquals(1, requestCount("GET /shuhaige/parts/1b"));
     }
 
+    @Test public void failedDownloadCanBeRetriedAndLeavingTheReaderKeepsTheShelfEmpty() throws Exception {
+        android.content.Context app = org.robolectric.RuntimeEnvironment.getApplication();
+        String id = String.join("", Collections.nCopies(64, "b"));
+        File dir = new File(Book.library(app), id);
+        Files.createDirectories(dir.toPath());
+        Book.writeOnlineIndex(new File(dir, "index"), "试读", Arrays.asList("第一章", "第二章"),
+                Arrays.asList("one", "two"));
+        Files.write(Book.chapterFile(dir, 0).toPath(), "试读正文。".getBytes(StandardCharsets.UTF_8));
+        // The source is unavailable and the second chapter has no local copy.
+        Library library = new Library(app);
+        library.opened(Book.load(app, id), false);
+        controller = Robolectric.buildActivity(MainActivity.class).setup();
+        activity = controller.get();
+        await(() -> readerContains("试读正文"));
+        openReadingMenu();
+        click("下载");
+        ((ActionSheet) ShadowDialog.getLatestDialog()).getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        await(() -> BookRangeDownload.snapshot(id) != null && BookRangeDownload.snapshot(id).error != null
+                && label("下载") != null && label("下载").isEnabled());
+        assertNull(label("已下载"));
+        assertNotNull(label("加书架"));
+        // A complete cached chapter can be promoted on retry without contacting the source.
+        File cache = new File(app.getCacheDir(), "online-chapters/" + id);
+        Files.createDirectories(cache.toPath());
+        Files.write(Book.chapterFile(cache, 1).toPath(), "第二章正文。".getBytes(StandardCharsets.UTF_8));
+        click("下载");
+        ((ActionSheet) ShadowDialog.getLatestDialog()).getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        await(() -> label("已下载") != null);
+        assertTrue(Book.chapterFile(dir, 1).isFile());
+        click("返回书架");
+        assertTrue(library.books().isEmpty());
+        assertEquals("", library.active());
+        assertNotNull(label("选择文件"));
+    }
+
     private Book prepareListeningBook(android.content.Context context) throws Exception {
         startSite();
-        allowLastChapter.countDown();
         String site = "https://127.0.0.1:" + server.getLocalPort() + "/";
         NovelSearch.Source original = NovelSearch.loadSources(context).stream()
                 .filter(source -> source.id.equals("so-10")).findFirst().get();
@@ -400,6 +481,26 @@ public class OnlineBookFlowTest {
         String id = NovelDownloader.stableBookId(hit);
         NovelDownloader.prepareOnlineAt(context, hit, id);
         return Book.load(context, id);
+    }
+
+    @Test public void fullPlayerOnlyAddsAnOnlineBookOnExplicitShelfAction() throws Exception {
+        android.content.Context app = org.robolectric.RuntimeEnvironment.getApplication();
+        Book book = prepareListeningBook(app);
+        Files.write(Book.chapterFile(book.directory(), 0).toPath(), "本地正文。".getBytes(StandardCharsets.UTF_8));
+        android.content.Intent intent = new android.content.Intent(app, MainActivity.class)
+                .putExtra(ReadAloudService.EXTRA_OPEN_LISTEN_BOOK, book.id);
+        controller = Robolectric.buildActivity(MainActivity.class, intent).setup();
+        activity = controller.get();
+        await(() -> label("加书架") != null);
+        Library library = new Library(activity);
+        assertFalse(library.onShelf(book.id));
+        click("加书架");
+        assertTrue(library.onShelf(book.id));
+        assertNotNull(label("去书架"));
+        assertNotNull(label("收起听书面板"));
+        click("去书架");
+        await(() -> view(ShelfView.class::isInstance) != null);
+        assertEquals(Collections.singletonList("GET /newbook/7/"), requests);
     }
 
     @Test public void readAloudUsesLocalOnlineChaptersWithoutFetchingMissingText() throws Exception {
@@ -445,6 +546,7 @@ public class OnlineBookFlowTest {
                 activity = controller.get();
             }
             await(() -> label("从当前页听") != null && label("从当前页听").isEnabled());
+            assertTrue(new Library(activity).books().isEmpty());
             ReadingView reader = (ReadingView) view(ReadingView.class::isInstance);
             reader.goToOffset(1, 0);
             await(() -> reader.visiblePosition() != null);
@@ -554,7 +656,7 @@ public class OnlineBookFlowTest {
         idle();
         await(() -> label("第一章 出港") != null);
         String originalBook = new Library(activity).active();
-        assertTrue(new Library(activity).books().contains(originalBook));
+        assertTrue(new Library(activity).books().isEmpty());
         assertTrue(readerContains("第一章正文"));
 
         ReadingView reader = (ReadingView) view(ReadingView.class::isInstance);
@@ -602,6 +704,7 @@ public class OnlineBookFlowTest {
         assertTrue(requests.contains("GET /shuhaige/b/3"));
         assertTrue(readerContains("备用书源正文验证通过"));
         assertNotEquals(originalBook, new Library(activity).active());
+        assertTrue(new Library(activity).books().isEmpty());
         assertEquals("海上来信", Book.load(activity, new Library(activity).active()).title);
     }
 
@@ -706,7 +809,7 @@ public class OnlineBookFlowTest {
                 && requests.contains("GET /shuhaige/b/1")
                 && label("第一章 出港") != null);
         Library shelf = new Library(activity);
-        assertEquals(1, shelf.books().size());
+        assertTrue(shelf.books().isEmpty());
         Book opened = Book.load(activity, shelf.active());
         assertEquals("海上来信", opened.title);
         assertTrue(opened.readChapter(0).contains("书海阁第1章正文"));
@@ -735,7 +838,7 @@ public class OnlineBookFlowTest {
 
         controller = Robolectric.buildActivity(MainActivity.class).setup();
         activity = controller.get();
-        OnlineResultsView results = new OnlineResultsView(activity, new ReadingSettings(activity), hit -> {});
+        OnlineResultsView results = new OnlineResultsView(activity, new ReadingSettings(activity), (hit, editions) -> {});
         results.display("海", report, "");
         ListView list = (ListView) find(results, ListView.class::isInstance);
         View row = list.getAdapter().getView(0, null, list);
@@ -797,7 +900,7 @@ public class OnlineBookFlowTest {
         NovelSearch.Hit last = new NovelSearch.Hit(source, "海峡", "林舟", site + "slow-intro/", "");
         report.hits.addAll(Arrays.asList(missing, complete, last));
 
-        OnlineResultsView results = new OnlineResultsView(activity, new ReadingSettings(activity), hit -> {});
+        OnlineResultsView results = new OnlineResultsView(activity, new ReadingSettings(activity), (hit, editions) -> {});
         results.display("海", report, "");
         ListView list = showOneRow(results);
         ResultIntroLoader intros = ReflectionHelpers.getField(results, "intros");
@@ -852,7 +955,7 @@ public class OnlineBookFlowTest {
         NovelSearch.Hit pending = new NovelSearch.Hit(source, "旧乙", "林舟", site + "slow-empty/", "");
         NovelSearch.Hit fallback = new NovelSearch.Hit(alternate, "旧乙", "林舟", site + "old-fallback/", "");
         old.hits.addAll(Arrays.asList(pending, fallback));
-        OnlineResultsView results = new OnlineResultsView(activity, new ReadingSettings(activity), hit -> {});
+        OnlineResultsView results = new OnlineResultsView(activity, new ReadingSettings(activity), (hit, editions) -> {});
         results.display("旧", old, "");
         ListView list = showOneRow(results);
         await(() -> requests.contains("GET /slow-empty/"));
@@ -1026,7 +1129,11 @@ public class OnlineBookFlowTest {
             }
         } else if (path.equals("/one") || path.equals("/two")) {
             boolean first = path.equals("/one");
-            if (!first) {
+            html = "<div id=neirong><h1>" + (first ? "第一章 出港" : "第二章 归航")
+                    + "</h1><div id=txt>" + (first ? "木舟驶出港口。" : "灯塔亮起来了。") + "</div></div>";
+        } else if (eightChapterFixture && path.matches("/chapter/[1-8]")) {
+            int number = Integer.parseInt(path.substring(path.lastIndexOf('/') + 1));
+            if (holdFinalChapter && number == 8) {
                 lastChapterRequested.countDown();
                 try {
                     if (!allowLastChapter.await(10, TimeUnit.SECONDS)) throw new IOException("未收到继续下载信号");
@@ -1035,10 +1142,6 @@ public class OnlineBookFlowTest {
                     throw new IOException(e);
                 }
             }
-            html = "<div id=neirong><h1>" + (first ? "第一章 出港" : "第二章 归航")
-                    + "</h1><div id=txt>" + (first ? "木舟驶出港口。" : "灯塔亮起来了。") + "</div></div>";
-        } else if (eightChapterFixture && path.matches("/chapter/[1-8]")) {
-            int number = Integer.parseInt(path.substring(path.lastIndexOf('/') + 1));
             if (!unavailableChapters.contains(number)
                     && !(unavailableChapter503 && number == 4)
                     && !(firstChapterFailureFixture && number == 1)) {
@@ -1077,6 +1180,12 @@ public class OnlineBookFlowTest {
     private static String chineseNumber(int number) {
         String[] digits = {"零", "一", "二", "三", "四", "五", "六", "七", "八", "九"};
         return digits[number];
+    }
+
+    private void openReadingMenu() {
+        assertTrue(view(ReadingView.class::isInstance).performClick());
+        idle();
+        assertNotNull(view(ReadingMenu.class::isInstance));
     }
 
     private void chooseFirst(ListView list) {

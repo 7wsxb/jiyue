@@ -26,6 +26,8 @@ final class ReadingMenu extends FrameLayout {
 
     interface Callbacks {
         void onShelf();
+        void onDownload();
+        void onShelfAction();
         void onDismiss();
         void onContents();
         void onListen();
@@ -42,6 +44,8 @@ final class ReadingMenu extends FrameLayout {
     private final Callbacks actions;
     private final FrameLayout topBar;
     private final ImageButton back;
+    private final TextView downloadAction;
+    private final TextView shelfAction;
     private final LinearLayout bottomBar;
     private final LinearLayout navigation;
     private final LinearLayout tools;
@@ -90,6 +94,13 @@ final class ReadingMenu extends FrameLayout {
         topBar.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         back = backButton(context, "返回书架", actions::onShelf);
         topBar.addView(back, new LayoutParams(dp(44), dp(44), Gravity.START | Gravity.CENTER_VERTICAL));
+        LinearLayout actionsBar = Ui.row(context);
+        downloadAction = topAction(actions::onDownload);
+        shelfAction = topAction(actions::onShelfAction);
+        actionsBar.addView(downloadAction, Ui.WRAP, dp(44));
+        actionsBar.addView(shelfAction, Ui.WRAP, dp(44));
+        actionsBar.setPaddingRelative(0, 0, dp(4), 0);
+        topBar.addView(actionsBar, new LayoutParams(Ui.WRAP, dp(44), Gravity.END | Gravity.CENTER_VERTICAL));
         addView(topBar, new LayoutParams(Ui.MATCH, dp(44), Gravity.TOP));
 
         bottomBar = Ui.column(context);
@@ -249,6 +260,26 @@ final class ReadingMenu extends FrameLayout {
         setEnabled(next, chapter + 1 < book.chapterCount());
     }
 
+    private TextView topAction(Runnable action) {
+        TextView button = Ui.text(getContext(), "", 15, Ui.INK);
+        if (button.getTextSize() > dp(20)) button.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20);
+        button.setSingleLine();
+        button.setGravity(Gravity.CENTER);
+        Ui.pad(button, 12, 0);
+        wireButton(button, null, action); // TextView announces its current label.
+        return button;
+    }
+
+    void setBookActions(boolean visible, boolean onShelf, boolean downloaded, boolean running) {
+        downloadAction.setVisibility(visible ? VISIBLE : GONE);
+        shelfAction.setVisibility(visible ? VISIBLE : GONE);
+        if (!visible) return;
+        downloadAction.setText(downloaded ? "已下载" : running ? "下载中" : "下载");
+        downloadAction.setEnabled(!downloaded && !running);
+        downloadAction.setAlpha(downloadAction.isEnabled() ? 1f : 0.65f);
+        shelfAction.setText(onShelf ? "去书架" : "加书架");
+    }
+
     private void showPreview(int progressValue) {
         float fraction = progressValue / (float) progress.getMax();
         chapterTitle.setText(book.chapterTitle(book.chapterAtProgress(fraction)));
@@ -271,6 +302,8 @@ final class ReadingMenu extends FrameLayout {
         chapterTitle.setTextColor(ink);
         percentage.setTextColor(secondary);
         back.setColorFilter(ink);
+        downloadAction.setTextColor(ink);
+        shelfAction.setTextColor(ink);
         ((TextView) nightMode.getChildAt(1)).setText(night ? "日间" : "夜间");
         ((ImageView) nightMode.getChildAt(0)).setImageResource(night ? R.drawable.reader_day : R.drawable.reader_night);
         nightMode.setContentDescription(night ? "日间模式" : "夜间模式");

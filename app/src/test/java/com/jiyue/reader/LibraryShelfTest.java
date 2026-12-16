@@ -26,6 +26,27 @@ import static org.junit.Assert.assertTrue;
 public class LibraryShelfTest {
     @Rule public final TemporaryFolder temp = new TemporaryFolder();
 
+    @Test public void directReadingKeepsProgressSeparateFromShelfMembership() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        Library library = new Library(context);
+        Book a = book("a"), b = book("b");
+        library.opened(a);
+        library.opened(b, false);
+        library.savePosition(b, 1, 3, .8f);
+        assertEquals(b.id, library.active());
+        assertEquals(Collections.singletonList(a.id), library.books());
+        library.backToShelf();
+        Library reopened = new Library(context);
+        reopened.opened(b, false);
+        assertFalse(reopened.onShelf(b.id));
+        assertEquals(3, reopened.offset(b.id));
+        reopened.opened(b);
+        assertEquals(Arrays.asList(b.id, a.id), reopened.books());
+        assertEquals(3, reopened.offset(b.id));
+        reopened.opened(a, false);
+        assertEquals(Arrays.asList(a.id, b.id), reopened.books());
+    }
+
     @Test public void unpinningRestoresReadingOrderAcrossReopens() throws IOException {
         Context context = RuntimeEnvironment.getApplication();
         Library library = new Library(context);

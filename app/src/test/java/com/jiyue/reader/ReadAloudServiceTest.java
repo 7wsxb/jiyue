@@ -132,11 +132,16 @@ public class ReadAloudServiceTest {
             @Override public void release() {}
         };
         AtomicBoolean hold = new AtomicBoolean(true);
+        List<Float> liveSpeeds = new CopyOnWriteArrayList<>();
         SpeechPcmPlayer player = new SpeechPcmPlayer(rate -> new SpeechPcmPlayer.Output() {
             boolean started;
             @Override public int bufferFrames() { return 2; }
             @Override public int write(short[] data, int offset, int count) { return count; }
             @Override public void start() { started = true; }
+            @Override public void setSpeed(float factor) throws SpeechPcmPlayer.SpeedRejected {
+                if (factor == 2f) throw new SpeechPcmPlayer.SpeedRejected(new IllegalArgumentException());
+                liveSpeeds.add(factor);
+            }
             @Override public long played() { return !started ? 0 : hold.get() ? 1 : 2; }
             @Override public void close(boolean discard) {}
         });
@@ -147,6 +152,17 @@ public class ReadAloudServiceTest {
         service.onStartCommand(startIntent(), 0, 1);
         await(() -> states.get(states.size() - 1).phase == ReadAloudState.Phase.PLAYING);
         assertEquals("第一句。0/1.0", generated.get(0));
+        service.setSpeed(1.25f);
+        await(() -> liveSpeeds.contains(1.25f) && generated.contains("第二句！0/1.25"));
+        assertEquals(1.25f, ReadAloudPreferences.speed(app), .001f);
+        assertEquals(ReadAloudState.Phase.PLAYING, states.get(states.size() - 1).phase);
+        assertEquals(0, states.get(states.size() - 1).offset);
+        assertFalse(generated.contains("第一句。0/1.25"));
+        // A device that rejects the live factor must recover without a manual stop/start.
+        service.setSpeed(2f);
+        await(() -> generated.contains("第一句。0/2.0")
+                && states.get(states.size() - 1).phase == ReadAloudState.Phase.PLAYING);
+        assertEquals("第一句。", states.get(states.size() - 1).sentence);
         service.pauseListening();
         service.selectVoice(ReadingVoice.local(9));
         service.setSpeed(1.5f);

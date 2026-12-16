@@ -7,7 +7,7 @@ import android.os.Looper;
 import java.io.IOException;
 import java.util.List;
 
-/** Retains a submitted search across rotation and while its download is on screen. */
+/** Retains a submitted search across rotation and while a result is opening. */
 final class ShelfSearch {
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());

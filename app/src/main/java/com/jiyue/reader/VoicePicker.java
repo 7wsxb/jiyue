@@ -13,7 +13,7 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.RadioButton;
 
-/** The sheet stays open across sentence updates to the underlying playback card. */
+/** The sheet stays open across sentence updates in the player. */
 final class VoicePicker extends BaseAdapter {
     private static final int PER_GROUP = ReadingVoice.COUNT / 2;
     private final Context context;
@@ -35,7 +35,8 @@ final class VoicePicker extends BaseAdapter {
         selected = ReadAloudPreferences.selectedVoice(context);
         int position = JiyueVoiceData.position(selected.sid);
         first = position >= PER_GROUP ? PER_GROUP : 0;
-        ActionSheet owner = new ActionSheet(context, appearance, "选择音色");
+        ActionSheet owner = new ActionSheet(context, appearance, "朗读音色");
+        owner.dockAtBottom();
         sheet = owner;
         LinearLayout tabs = Ui.row(owner.getContext());
         Button female = tab(tabs, "女声");

@@ -34,6 +34,7 @@ public class SpeechPcmPlayerTest {
         }
 
         @Override public void start() { starts++; }
+        @Override public void setSpeed(float factor) { fail("unexpected playback speed change"); }
 
         @Override public long played() {
             if (starts > 0 && queue.size() >= bufferFrames() && head < queue.size()) head++;

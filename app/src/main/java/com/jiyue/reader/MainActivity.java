@@ -8,6 +8,7 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.res.ColorStateList;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -70,7 +71,7 @@ public final class MainActivity extends Activity {
     private boolean readAloudBindWanted;
     private ReadAloudPanel listenPanel;
     private ReadAloudFloat listenFloat;
-    private boolean collapseListenOnPlay;
+    private boolean startingFromMenu, restoreListenText;
     private boolean seekPreview;
     private String pendingListenBook;
     private boolean listenIntentConsumed;
@@ -80,6 +81,8 @@ public final class MainActivity extends Activity {
             if (!readAloudBindWanted || !(binder instanceof ReadAloudService.LocalBinder)) return;
             ReadAloudService service = ((ReadAloudService.LocalBinder) binder).getService();
             readAloud = service;
+            // The speed sheet can be used while the background service is reconnecting.
+            service.setSpeed(ReadAloudPreferences.speed(MainActivity.this));
             service.selectVoice(ReadAloudPreferences.selectedVoice(MainActivity.this));
             service.addClient(readAloudClient);
         }
@@ -94,11 +97,27 @@ public final class MainActivity extends Activity {
         @Override public void startFromPage() { startListenFromPage(); }
         @Override public void continueBookmark() { continueListenBookmark(); }
         @Override public void toggle() { toggleReadAloud(); }
-        @Override public void previous() { if (readAloud != null) readAloud.previousChapter(); }
-        @Override public void next() { if (readAloud != null) readAloud.nextChapter(); }
+        @Override public void position(int target, int offset) {
+            if (current == null || target < 0 || target >= current.chapterCount()) return;
+            if (listenState.isFor(current.id) && listenState.isActive()) {
+                if (readAloud != null && readAloud.seekTo(current.id, target, offset)) return;
+            }
+            startReadAloud(current.id, target, offset);
+        }
+        @Override public void shelf() {
+            addOrVisitShelf();
+            refreshListenPanel();
+        }
         @Override public void jump() { jumpToReadAloud(); }
         @Override public void stop() { if (readAloud != null) readAloud.stopListening(); }
-        @Override public void speed(float value) { if (readAloud != null) readAloud.setSpeed(value); }
+        @Override public void speed(float value) {
+            if (readAloud != null) readAloud.setSpeed(value);
+            else {
+                ReadAloudPreferences.saveSpeed(MainActivity.this, value);
+                listenState = listenState.withSpeed(value);
+                refreshListenPanel();
+            }
+        }
         @Override public void installVoice() { installVoiceData(); }
         @Override public void retryVoice() { if (readAloud != null) readAloud.retry(); }
         @Override public void retry() { if (readAloud != null) readAloud.retry(); }
@@ -149,6 +168,7 @@ public final class MainActivity extends Activity {
         boolean reconfigured = state != null && previous != null;
         if (reconfigured) {
             restoreLayer = Layer.valueOf(state.getString("readerLayer", "TEXT"));
+            restoreListenText = state.getBoolean("listenText");
             restoreSettingsPage = state.getString("settingsPage", "main");
         }
         if (previous != null && previous.work != null) {
@@ -183,11 +203,9 @@ public final class MainActivity extends Activity {
                 new ShelfView.OnlineActions() {
                     @Override public void search(String term) { search.submit(term); }
                     @Override public void cancelSearch() { search.cancel(); }
-                    @Override public void read(NovelSearch.Hit hit) { startOnlineRead(hit); }
                     @Override public void read(NovelSearch.Hit hit, List<NovelSearch.Hit> editions) {
                         startOnlineRead(hit, editions);
                     }
-                    @Override public void download(NovelSearch.Hit hit) { startDownload(hit); }
                 });
         setContentView(shelf);
         search.attach(shelf);
@@ -272,24 +290,10 @@ public final class MainActivity extends Activity {
 
     private void startWork(boolean importing, BookJob job) {
         if (pending != null) return;
-        pending = new PendingBook(importing, null);
+        pending = new PendingBook(importing, null, Collections.emptyList());
         showLoading(pending);
         pending.attach(this);
         pending.start(job);
-    }
-
-    private void startDownload(NovelSearch.Hit hit) {
-        if (pending != null) return;
-        Context app = getApplicationContext();
-        PendingBook work = new PendingBook(false, hit, false);
-        pending = work;
-        showLoading(work);
-        work.attach(this);
-        work.start(() -> NovelDownloader.download(app, hit, work::progress));
-    }
-
-    private void startOnlineRead(NovelSearch.Hit hit) {
-        startOnlineRead(hit, Collections.singletonList(hit));
     }
 
     private void startOnlineRead(NovelSearch.Hit hit, List<NovelSearch.Hit> editions) {
@@ -301,7 +305,7 @@ public final class MainActivity extends Activity {
         if (pending != null) return;
         Context app = getApplicationContext();
         search.stopKeepingResults();
-        PendingBook work = new PendingBook(false, hit, true, editions);
+        PendingBook work = new PendingBook(false, hit, editions);
         work.pageLink = resumePageLink;
         work.pageOffset = resumePageOffset;
         pending = work;
@@ -327,14 +331,8 @@ public final class MainActivity extends Activity {
         int background = settings.shelfBackground();
         systemBars(background, settings.dark());
         if (work.hit != null) {
-            downloadView = new DownloadView(this, settings, work.hit, work.onlineRead, () -> {
-                if (pending != work) return;
-                work.detach(this);
-                pending = null;
-                if (work.onlineRead) startOnlineRead(work.hit, work.editions); else startDownload(work.hit);
-            }, this::onBackPressed);
+            downloadView = new DownloadView(this, settings, work.hit, this::onBackPressed);
             setContentView(downloadView);
-            downloadView.progress(work.done, work.total);
             return;
         }
         LinearLayout panel = Ui.column(this);
@@ -357,11 +355,9 @@ public final class MainActivity extends Activity {
                 showOpeningError(work);
                 return;
             }
-            if (work.onlineRead) {
-                boolean hasAlternatives = !OnlineSourceSwitch.initialCandidates(work.hit, work.editions).isEmpty();
-                downloadView.failed(work.error,
-                        () -> restartPendingRead(work), hasAlternatives ? () -> chooseInitialAlternate(work) : null);
-            } else downloadView.failed(work.error);
+            boolean hasAlternatives = !OnlineSourceSwitch.initialCandidates(work.hit, work.editions).isEmpty();
+            downloadView.failed(work.error,
+                    () -> restartPendingRead(work), hasAlternatives ? () -> chooseInitialAlternate(work) : null);
             return;
         }
         closeOpeningPage();
@@ -374,9 +370,9 @@ public final class MainActivity extends Activity {
         }
         search.cancel();
         downloadView = null;
+        library.opened(work.book, work.importing);
         if (pendingListenBook != null) {
             if (!pendingListenBook.equals(work.book.id)) {
-                library.opened(work.book);
                 openStored(pendingListenBook);
                 return;
             }
@@ -466,12 +462,7 @@ public final class MainActivity extends Activity {
         errorDialog.show();
     }
 
-    private void openReader(Book book) {
-        openReader(book, null);
-    }
-
     private void openReader(Book book, PendingBook work) {
-        library.opened(book);
         current = book;
         int savedChapter = library.chapter(book.id);
         int linkedChapter = book.chapterForLink(library.chapterLink(book.id));
@@ -512,11 +503,12 @@ public final class MainActivity extends Activity {
             }
             @Override public void onPageTapped() { showLayer(Layer.MENU); }
             @Override public void onReaderBack() { showShelf(); }
-            @Override public void onManualDownload() { showManualDownload(); }
         }, initialText, localReadingOnly(restoreLayer));
         screen.addView(reader, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
         menu = new ReadingMenu(this, book, new ReadingMenu.Callbacks() {
             @Override public void onShelf() { showShelf(); }
+            @Override public void onDownload() { showManualDownload(); }
+            @Override public void onShelfAction() { addOrVisitShelf(); }
             @Override public void onDismiss() { showLayer(Layer.TEXT); }
             @Override public void onContents() { showLayer(Layer.DIRECTORY); }
             @Override public void onListen() { showLayer(Layer.LISTEN); }
@@ -539,6 +531,14 @@ public final class MainActivity extends Activity {
                 reader.goToPosition(target, book.fractionInChapter(target, fraction));
             }
         });
+        if (book.isOnline()) {
+            rangeDownloadListener = state -> {
+                if (current != book || state.running) return;
+                refreshReadingMenuActions();
+                message(state.error == null ? "章节已下载到本地。" : "下载未完成，可重试。" + state.error);
+            };
+            BookRangeDownload.listenIfRunning(book.id, rangeDownloadListener);
+        }
         screen.addView(menu, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
         setCutoutMode(true);
         screen.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -708,13 +708,26 @@ public final class MainActivity extends Activity {
         float fraction = verifiedBody.isEmpty() ? 0f : offset / (float) verifiedBody.length();
         String group = library.groupOf(oldBook.id);
         boolean pinned = library.isPinned(oldBook.id);
-        library.opened(nextBook);
+        library.opened(nextBook, library.onShelf(oldBook.id));
         if (library.format(nextBook.id).isEmpty()) library.setFormat(nextBook.id, "在线");
         library.savePosition(nextBook, nextChapter, offset, nextBook.bookProgress(nextChapter, fraction));
         if (!Library.UNGROUPED.equals(group)) library.moveBooks(Collections.singletonList(nextBook.id), group);
         if (pinned) library.setPinned(nextBook.id, true);
         closeReader();
-        openReader(nextBook);
+        openReader(nextBook, null);
+    }
+
+    private void addOrVisitShelf() {
+        if (!library.onShelf(current.id)) {
+            library.opened(current);
+            refreshReadingMenuActions();
+            return;
+        }
+        String selected = library.selectedGroup();
+        if (!Library.ALL.equals(selected) && !selected.equals(library.groupOf(current.id))) {
+            library.selectGroup(Library.ALL);
+        }
+        showShelf();
     }
 
     private void showManualDownload() {
@@ -736,23 +749,24 @@ public final class MainActivity extends Activity {
         sheet.show();
     }
 
+    private void refreshReadingMenuActions() {
+        if (menu == null || current == null) return;
+        boolean downloaded = "离线".equals(library.format(current.id));
+        boolean visible = current.isOnline() || downloaded;
+        BookRangeDownload.Snapshot state = BookRangeDownload.snapshot(current.id);
+        menu.setBookActions(visible, visible && library.onShelf(current.id), downloaded,
+                state != null && state.running);
+    }
+
     private void downloadInBackground(Book book, int first, int last) {
         if (!book.isOnline()) {
             message("这本书已是本地版本。");
             return;
         }
-        String bookId = book.id;
-        WeakReference<MainActivity> owner = new WeakReference<>(this);
-        rangeDownloadListener = state -> {
-            MainActivity activity = owner.get();
-            if (activity == null || activity.current == null || !activity.current.id.equals(bookId)) return;
-            if (state.running) return;
-            activity.message(state.error == null ? "章节已下载到本地。"
-                    : "下载未完成，可重试。" + state.error);
-        };
         try {
-            BookRangeDownload.Snapshot state = BookRangeDownload.request(getApplicationContext(), bookId,
+            BookRangeDownload.Snapshot state = BookRangeDownload.request(getApplicationContext(), book.id,
                     book.chapterCount(), first, last, rangeDownloadListener);
+            refreshReadingMenuActions();
             if (state.running) message("后台下载已开始，离开阅读页后仍会继续。");
         } catch (IOException e) {
             message("下载未开始。" + e.getMessage());
@@ -760,7 +774,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showLayer(Layer next) {
-        if (next != layer) collapseListenOnPlay = false;
+        if (next != layer) startingFromMenu = false;
         if (next != Layer.MENU) seekPreview = false;
         if (directory != null) {
             screen.removeView(directory);
@@ -778,6 +792,7 @@ public final class MainActivity extends Activity {
         layer = next;
         reader.setLocalOnly(localReadingOnly(layer));
         boolean toolsVisible = layer == Layer.MENU || layer == Layer.SETTINGS;
+        if (toolsVisible) refreshReadingMenuActions();
         menu.setVisibility(toolsVisible ? View.VISIBLE : View.GONE);
         reader.setImportantForAccessibility(layer == Layer.TEXT ? View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                 : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -794,6 +809,8 @@ public final class MainActivity extends Activity {
             screen.addView(directory, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
         } else if (next == Layer.LISTEN && listenPanel == null && current != null) {
             listenPanel = new ReadAloudPanel(this, settings, current, listenActions);
+            listenPanel.setFollowing(restoreListenText);
+            restoreListenText = false;
             screen.addView(listenPanel, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
             refreshListenPanel();
             screen.post(() -> {
@@ -845,20 +862,9 @@ public final class MainActivity extends Activity {
         ReadAloudState state = listenState == null
                 ? ReadAloudState.idle(ReadAloudPreferences.speed(this)) : listenState;
         Library.ListenBookmark bookmark = library.listenBookmark(current.id);
-        String bookmarkTitle = "";
-        if (bookmark != null) {
-            int index = Math.max(0, Math.min(bookmark.chapter, current.chapterCount() - 1));
-            bookmarkTitle = current.chapterTitle(index);
-        }
         ReadingView.VisiblePosition visible = reader.visiblePosition();
-        int fallback = Math.max(0, Math.min(chapter, current.chapterCount() - 1));
-        String visibleTitle = current.chapterTitle(fallback);
-        if (visible != null) {
-            int index = Math.max(0, Math.min(visible.chapter, current.chapterCount() - 1));
-            visibleTitle = current.chapterTitle(index);
-        }
-        listenPanel.render(state, bookmark, bookmarkTitle,
-                visible == null ? "" : visible.sentence, visibleTitle, visible != null);
+        listenPanel.render(state, bookmark, visible == null ? chapter : visible.chapter,
+                visible == null ? "" : visible.sentence, visible != null, library.onShelf(current.id));
     }
 
     private void startListenFromPage() {
@@ -905,7 +911,7 @@ public final class MainActivity extends Activity {
         listenState = ReadAloudState.preparing(bookId, current.title, chapterTitle,
                 chapterIndex, current.chapterCount(), offset, ReadAloudPreferences.speed(this));
         clock.removeCallbacks(autoPage);
-        collapseListenOnPlay = layer == Layer.LISTEN || layer == Layer.MENU;
+        startingFromMenu = layer == Layer.MENU;
         if (layer == Layer.LISTEN) refreshListenPanel();
     }
 
@@ -952,7 +958,7 @@ public final class MainActivity extends Activity {
 
     private void onReadAloudState(ReadAloudState state) {
         listenState = state;
-        if (collapseListenOnPlay && current != null && state.isFor(current.id)) {
+        if (startingFromMenu && current != null && state.isFor(current.id)) {
             if (state.phase == ReadAloudState.Phase.PLAYING) {
                 showLayer(Layer.TEXT);
                 return;
@@ -962,7 +968,7 @@ public final class MainActivity extends Activity {
                 return;
             }
         }
-        if (state.phase != ReadAloudState.Phase.PREPARING) collapseListenOnPlay = false;
+        if (state.phase != ReadAloudState.Phase.PREPARING) startingFromMenu = false;
         if (reader != null) reader.setLocalOnly(localReadingOnly(layer));
         if (layer == Layer.LISTEN) refreshListenPanel();
         refreshListenControls();
@@ -1055,7 +1061,8 @@ public final class MainActivity extends Activity {
     }
 
     private void updateReadingWindow() {
-        systemBars(settings.background(), settings.dark());
+        if (listenPanel != null) systemBars(Color.TRANSPARENT, true);
+        else systemBars(settings.background(), settings.dark());
         applyInsets(screen.getRootWindowInsets());
     }
 
@@ -1162,6 +1169,7 @@ public final class MainActivity extends Activity {
         state.putInt("stateVersion", 1);
         state.putBoolean("importingSource", sourceJob != null);
         state.putString("readerLayer", layer.name());
+        state.putBoolean("listenText", listenPanel != null && listenPanel.isFollowing());
         state.putString("settingsPage", settings.page());
         state.putBoolean("listenIntentConsumed", listenIntentConsumed);
         state.putString("pendingListenBook", pendingListenBook);
@@ -1184,7 +1192,7 @@ public final class MainActivity extends Activity {
         settings.stopAutoRead();
         settings.restorePage("main");
         layer = Layer.TEXT;
-        collapseListenOnPlay = false;
+        startingFromMenu = false;
         seekPreview = false;
         settingsPanel = null;
         directory = null;
@@ -1196,6 +1204,7 @@ public final class MainActivity extends Activity {
         }
         reader = null;
         current = null;
+        rangeDownloadListener = null;
         screen = null;
         menu = null;
     }
@@ -1281,9 +1290,7 @@ public final class MainActivity extends Activity {
     private static final class PendingBook implements NovelDownloader.Opening {
         final boolean importing;
         final NovelSearch.Hit hit;
-        final boolean onlineRead;
         final List<NovelSearch.Hit> editions;
-        int done, total;
         private final Handler main = new Handler(Looper.getMainLooper());
         private MainActivity owner;
         private Thread worker;
@@ -1294,22 +1301,10 @@ public final class MainActivity extends Activity {
         String initialText, pageTitle, pageLink, pageText;
         private WeakReference<MainActivity> readerOwner;
 
-        PendingBook(boolean importing, NovelSearch.Hit hit) { this(importing, hit, false, Collections.emptyList()); }
-        PendingBook(boolean importing, NovelSearch.Hit hit, boolean onlineRead) {
-            this(importing, hit, onlineRead,
-                    hit == null ? Collections.emptyList() : Collections.singletonList(hit));
-        }
-        PendingBook(boolean importing, NovelSearch.Hit hit, boolean onlineRead, List<NovelSearch.Hit> editions) {
-            this.importing = importing; this.hit = hit; this.onlineRead = onlineRead;
+        PendingBook(boolean importing, NovelSearch.Hit hit, List<NovelSearch.Hit> editions) {
+            this.importing = importing;
+            this.hit = hit;
             this.editions = new ArrayList<>(editions);
-        }
-
-        void progress(int completed, int chapters) {
-            main.post(() -> {
-                done = completed;
-                total = chapters;
-                if (owner != null && owner.downloadView != null) owner.downloadView.progress(done, total);
-            });
         }
 
         @Override public void firstPage(String link, String title, String text, int offset) {
@@ -1368,7 +1363,7 @@ public final class MainActivity extends Activity {
         }
 
         private String fallbackError() {
-            return hit == null ? "文件读取失败，请重新选择。" : "未能从该书源下载，请重试或选择其他来源。";
+            return hit == null ? "文件读取失败，请重新选择。" : "未能从该书源读取，请重试或选择其他来源。";
         }
 
         private void complete(Book result, String detail) {
@@ -1383,7 +1378,7 @@ public final class MainActivity extends Activity {
             if (!finished || owner == null || owner.isFinishing() || owner.isDestroyed()) return;
             MainActivity activity = owner;
             owner = null;
-            if (onlineRead && book != null) readerOwner = new WeakReference<>(activity);
+            if (hit != null && book != null) readerOwner = new WeakReference<>(activity);
             activity.finishWork(this);
         }
     }

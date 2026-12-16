@@ -40,7 +40,7 @@ public class ShelfOnlineTest {
     private ShelfView shelf;
     private String requested;
     private int cancelled;
-    private NovelSearch.Hit download;
+    private NovelSearch.Hit selected;
 
     @Before public void setUp() {
         controller = Robolectric.buildActivity(Activity.class).setup();
@@ -49,7 +49,9 @@ public class ShelfOnlineTest {
                 new ShelfView.OnlineActions() {
                     @Override public void search(String query) { requested = query; }
                     @Override public void cancelSearch() { cancelled++; }
-                    @Override public void download(NovelSearch.Hit hit) { download = hit; }
+                    @Override public void read(NovelSearch.Hit hit, List<NovelSearch.Hit> editions) {
+                        selected = hit;
+                    }
                 });
         activity.setContentView(shelf);
         click(shelf, "搜索书名或作者");
@@ -57,7 +59,7 @@ public class ShelfOnlineTest {
 
     @After public void tearDown() { controller.pause().stop().destroy(); }
 
-    @Test public void submitGroupsEditionsAndDownloadsChosenSource() {
+    @Test public void submitGroupsEditionsAndReadsChosenSource() {
         List<NovelSearch.Source> sources = NovelSearch.loadSources(activity);
         NovelSearch.Hit a = new NovelSearch.Hit(sources.get(0), "三国演义", "罗贯中",
                 sources.get(0).baseUrl + "1/", "第一回", "第一版简介");
@@ -82,9 +84,11 @@ public class ShelfOnlineTest {
         RadioGroup editions = (RadioGroup) find(panel, RadioGroup.class::isInstance);
         editions.check(editions.getChildAt(1).getId());
         assertNotNull(find(panel, v -> v instanceof TextView && "第二版简介".contentEquals(((TextView) v).getText())));
+        assertNull(details.getButton(DialogInterface.BUTTON_NEUTRAL));
+        assertEquals("直接阅读", details.getButton(DialogInterface.BUTTON_POSITIVE).getText().toString());
         details.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
         shadowOf(Looper.getMainLooper()).idle();
-        assertSame(b, download);
+        assertSame(b, selected);
         input.setText("山");
         assertEquals(1, cancelled);
         shelf.showOnlineResults("罗贯中", report, "旧结果");

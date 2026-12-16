@@ -216,7 +216,38 @@ public class ReadAloudSessionTest {
         assertEquals(ReadAloudState.Phase.FINISHED, recorder.last().phase);
     }
 
-    @Test public void speedChangeAppliesAtNextSentence() {
+    @Test public void seekingUsesLoadedTextRejectsStaleAudioAndKeepsPause() {
+        FakeSpeech speech = new FakeSpeech();
+        FakeSource source = new FakeSource();
+        String text = "第一句。\n  第二句！\n第三句。\n\n";
+        source.chapters.put(0, text);
+        Recorder recorder = new Recorder();
+        ReadAloudSession session = session(speech, source, recorder, 1f);
+        session.start("book", "书", Arrays.asList("第一节"), 0, 0);
+        String stale = speech.lastId();
+        session.onSentenceStart(stale);
+        assertEquals(-1, recorder.last().neighborOffset(-1));
+        session.seekTo(0, recorder.last().neighborOffset(1));
+        assertEquals("第二句！", recorder.last().sentence);
+        assertEquals(text, recorder.last().chapterText);
+        session.onSentenceDone(stale);
+        assertEquals("第二句！", recorder.last().sentence);
+        session.seekTo(0, recorder.last().neighborOffset(-1));
+        assertEquals("第一句。", recorder.last().sentence);
+        session.pause();
+        int spoken = speech.texts.size();
+        session.seekTo(0, text.length());
+        assertEquals(ReadAloudState.Phase.PAUSED, recorder.last().phase);
+        assertEquals("第三句。", recorder.last().sentence);
+        assertEquals(-1, recorder.last().neighborOffset(1));
+        assertEquals(recorder.last().offset, recorder.lastBookmark().offset);
+        assertEquals(spoken, speech.texts.size());
+        assertEquals(1, source.requested.size());
+        session.resume();
+        assertEquals("第三句。", speech.texts.get(spoken));
+    }
+
+    @Test public void speedChangeWithoutLivePlaybackRestartsOnlyTheOutstandingUtterance() {
         FakeSpeech speech = new FakeSpeech();
         FakeSource source = new FakeSource();
         source.chapters.put(0, "第一句。第二句。");
@@ -226,12 +257,65 @@ public class ReadAloudSessionTest {
         assertEquals(Float.valueOf(1f), speech.speeds.get(0));
         String first = speech.lastId();
         session.onSentenceStart(first);
+        session.setSpeed(1f);
+        assertEquals(1, speech.texts.size());
         session.setSpeed(1.5f);
         assertEquals(1.5f, recorder.last().speed, 0.001f);
-        assertEquals(1, speech.speeds.size());
+        assertEquals(Arrays.asList(1f, 1.5f), speech.speeds);
+        assertEquals(Arrays.asList("第一句。", "第一句。"), speech.texts);
+        String replacement = speech.lastId();
+        assertNotEquals(first, replacement);
+        session.onSentenceError(first, -1);
         session.onSentenceDone(first);
-        assertEquals(Float.valueOf(1.5f), speech.speeds.get(speech.speeds.size() - 1));
-        assertEquals("第二句。", speech.texts.get(1));
+        assertEquals(2, speech.texts.size());
+        assertEquals(1, recorder.bookmarks.size());
+        assertEquals(1, source.requested.size());
+        session.onSentenceDone(replacement);
+        assertEquals(Float.valueOf(1.5f), speech.speeds.get(2));
+        assertEquals("第二句。", speech.texts.get(2));
+    }
+
+    @Test public void speedChangesFollowReportedRangesAndKeepTheOriginalBookmark() {
+        FakeSpeech speech = new FakeSpeech();
+        FakeSource source = new FakeSource();
+        source.chapters.put(0, "风。清晨山间的雾散了。下一句。");
+        Recorder recorder = new Recorder();
+        ReadAloudSession session = session(speech, source, recorder, 1f);
+        session.start("book", "书", Arrays.asList("第一节"), 0, 2);
+        String id = speech.lastId();
+        session.onSentenceStart(id);
+        session.onSentenceRange(id, 2);
+        session.setSpeed(.75f);
+        assertEquals("山间的雾散了。", speech.texts.get(1));
+        session.onSentenceRange(id, 7);
+        session.onSentenceRange(speech.lastId(), 3);
+        session.setSpeed(2f);
+        assertEquals("雾散了。", speech.texts.get(2));
+        assertEquals(2, recorder.lastBookmark().offset);
+        assertEquals("清晨山间的雾散了。", recorder.last().sentence);
+        session.onSentenceDone(speech.lastId());
+        assertEquals("下一句。", speech.texts.get(3));
+        session.pause();
+        session.setSpeed(1.25f);
+        assertEquals(4, speech.texts.size());
+        assertEquals(ReadAloudState.Phase.PAUSED, recorder.last().phase);
+        session.resume();
+        assertEquals(Float.valueOf(1.25f), speech.speeds.get(4));
+    }
+
+    @Test public void speedChangeDuringLoadingDoesNotReloadTheChapter() {
+        FakeSpeech speech = new FakeSpeech();
+        FakeSource source = new FakeSource();
+        source.deferred = true;
+        source.chapters.put(0, "第一句。");
+        Recorder recorder = new Recorder();
+        ReadAloudSession session = session(speech, source, recorder, 1f);
+        session.start("book", "书", Arrays.asList("第一节"), 0, 0);
+        session.setSpeed(2f);
+        assertTrue(speech.texts.isEmpty());
+        assertEquals(1, source.requested.size());
+        source.complete();
+        assertEquals(Arrays.asList(2f), speech.speeds);
     }
 
     @Test public void blankChapterSkipsAndEndOfBookFinishes() {

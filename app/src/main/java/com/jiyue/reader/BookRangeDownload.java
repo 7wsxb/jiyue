@@ -83,6 +83,12 @@ final class BookRangeDownload {
         synchronized (RECENT) { return RECENT.get(bookId); }
     }
 
+    /** A reader reopened during a download can follow the job without requesting it again. */
+    static void listenIfRunning(String bookId, Listener listener) {
+        Job job = JOBS.get(bookId);
+        if (job != null) job.listen(listener);
+    }
+
     private static final class Job implements Runnable {
         final Context app;
         final String bookId;

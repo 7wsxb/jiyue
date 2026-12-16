@@ -33,10 +33,10 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
-import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowActivity;
 import org.robolectric.shadows.ShadowDialog;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -176,6 +176,10 @@ public class ReaderFlowTest {
 
     @Test public void bookSliderAndDirectoryReachRequestedChapter() throws Exception {
         tapPage(.5f);
+        assertNull(label("加书架"));
+        assertNull(label("去书架"));
+        assertNull(label("下载"));
+        assertNull(label("已下载"));
         SeekBar slider = (SeekBar) label("全书阅读进度");
         assertNotNull(slider);
         Bundle args = new Bundle();

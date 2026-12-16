@@ -101,10 +101,22 @@ def render(frames, seed=0):
     indices = np.flatnonzero(np.diff(np.floor(phase), prepend=0))
     period = RATE / f0[indices]
     fraction = np.clip((phase[indices] % 1) * period, 0, 1)
-    pulses = np.zeros(n + 1)
-    pulses[indices] = fraction * np.sqrt(period)
-    pulses[indices + 1] += (1 - fraction) * np.sqrt(period)
-    pulses = pulses[1:]
+    pulses = np.zeros(n)
+    s = np.sqrt(.4)
+    k = np.arange(-24, 24)
+    for begin in range(0, len(indices), 4096):
+        stop = min(begin + 4096, len(indices))
+        pos = indices[begin:stop]
+        w = fraction[begin:stop]
+        amp = np.sqrt(period[begin:stop])
+        x = k[None, :] + w[:, None]
+        kernel = (7/12*np.sinc(.91*x) + 5/24*(np.sinc(.91*(x+s)) +
+                                                np.sinc(.91*(x-s)))) * (
+            .42 + .5*np.cos(np.pi*x/24) + .08*np.cos(2*np.pi*x/24))
+        kernel /= kernel.sum(axis=1, keepdims=True)
+        for col, offset in enumerate(k):
+            valid = (pos + offset >= 0) & (pos + offset < n)
+            np.add.at(pulses, pos[valid] + offset, amp[valid] * kernel[valid, col])
     noise = _noise(n, seed)
     # Complementary linear cross-fades on the input avoid discontinuities at
     # adjacent filters. Each source window is exactly two hops long.

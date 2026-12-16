@@ -43,7 +43,7 @@ import java.util.function.IntConsumer;
 final class ActionSheet extends Dialog {
     private final ReadingSettings appearance;
     private final Context themed;
-    private final LinearLayout header, footer;
+    private final LinearLayout header, footer, card;
     private final FrameLayout body;
     private final TextView heading;
     private final Button[] actions = new Button[3];
@@ -56,7 +56,7 @@ final class ActionSheet extends Dialog {
         themed = getContext();
         Configuration config = context.getResources().getConfiguration();
         int verticalMarginDp = config.orientation == Configuration.ORIENTATION_LANDSCAPE ? 8 : 16;
-        LinearLayout card = new LinearLayout(themed) {
+        card = new LinearLayout(themed) {
             @Override protected void onMeasure(int width, int height) {
                 int available = MeasureSpec.getSize(height);
                 int limit = dp(config.screenHeightDp - 2 * verticalMarginDp);
@@ -103,6 +103,17 @@ final class ActionSheet extends Dialog {
         params.dimAmount = appearance.dark() ? 0.56f : 0.32f;
         window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         window.setAttributes(params);
+    }
+
+    void dockAtBottom() {
+        Window window = getWindow();
+        window.setGravity(Gravity.BOTTOM);
+        window.setLayout(Math.min(dp(600), dp(themed.getResources().getConfiguration().screenWidthDp)), Ui.WRAP);
+        GradientDrawable surface = Ui.surface(themed, appearance.shelfBackground(), 0);
+        int r = dp(20);
+        surface.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        card.setBackground(surface);
+        heading.setTextSize(18);
     }
 
     @Override public void setTitle(CharSequence title) {

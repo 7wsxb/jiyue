@@ -50,6 +50,7 @@ final class JiyueSpeech implements AutoCloseable {
         final String text;
         final int sid;
         final float speed;
+        volatile float playbackFactor = 1f;
         // Backpressure bounds both the current audio and the lookahead. Each
         // native block holds at most 48 * 320 mono samples.
         final ArrayBlockingQueue<short[]> blocks = new ArrayBlockingQueue<>(12);
@@ -118,7 +119,17 @@ final class JiyueSpeech implements AutoCloseable {
         SYNTHESIS.execute(pending);
     }
 
-    void speak(String text, int sid, float speed, Runnable onStart, Runnable onDone, Runnable onError) {
+    boolean changeSpeed(float speed) {
+        if (active == null || active.cancelled) return false;
+        // Only the current PCM was synthesized at the old rate. Future jobs use the new
+        // synthesis speed directly, so their playback factor starts at one.
+        active.playbackFactor = speed / active.speed;
+        if (pending != null) prepareNext(pending.text, pending.sid, speed);
+        return true;
+    }
+
+    void speak(String text, int sid, float speed, Runnable onStart, Runnable onDone,
+               Runnable onSpeedRejected, Runnable onError) {
         if (closed) throw new IllegalStateException("Speech is closed");
         if (active != null) active.cancel();
         prepareNext(text, sid, speed);
@@ -127,8 +138,12 @@ final class JiyueSpeech implements AutoCloseable {
         active = job;
         playback.execute(() -> {
             try {
-                player.play(job.blocks, RATE, () -> job.post(onStart), () -> job.cancelled);
+                player.play(job.blocks, RATE, () -> job.post(onStart), () -> job.cancelled,
+                        () -> job.playbackFactor);
                 if (!job.cancelled) job.post(onDone);
+            } catch (SpeechPcmPlayer.SpeedRejected unsupported) {
+                job.cancel();
+                job.post(onSpeedRejected);
             } catch (IOException | RuntimeException | InterruptedException failure) {
                 if (!job.cancelled) {
                     job.cancel();

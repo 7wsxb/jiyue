@@ -23,8 +23,7 @@
 | --- | --- |
 | 导入 TXT 或 EPUB | `BookImporter` 计算原始文件字节的 SHA-256 作为书籍 ID，解析器通过 `ChapterWriter` 写入正文和 JY02 索引。 |
 | 搜索后「直接阅读」或「继续阅读」 | `NovelDownloader.openOnline` 复用已有完整本，或建立、复用 JY03 在线目录，按需读取目标章。相同来源和目录路径对应同一书籍 ID。 |
-| 搜索后「下载全本」 | `NovelDownloader.download` 先检查已有索引。JY03 按原目录逐章补齐，完整的本地书直接复用。首次整本下载或本地副本不完整时，在暂存目录生成 JY02，写完再发布到书库。 |
-| 阅读页「下载」 | `BookRangeDownload` 对 JY03 执行全本或当前章至末章的持久下载。按书籍 ID 合并请求，保留原目录、相对链接和进度。 |
+| 阅读菜单顶部「下载」 | `BookRangeDownload` 对 JY03 执行全本或当前章至末章的持久下载。按书籍 ID 合并请求，保留原目录、相对链接和进度。 |
 | 从书架打开 | `MainActivity.openStored` 在工作线程加载私有索引，`openReader` 优先按已保存的章节链接定位，找不到时使用限制在目录范围内的章序号。 |
 
 在线书的 ID 由固定前缀、书源 ID 和目录在该源内的路径计算 SHA-256。搜索结果可以把同名同作者的不同版本展示在一行，入库时仍按所选版本分别保存。[标识与下载实现](../app/src/main/java/com/jiyue/reader/NovelDownloader.java) · [范围下载](../app/src/main/java/com/jiyue/reader/BookRangeDownload.java)
@@ -46,7 +45,9 @@ TXT 以流式方式解码，支持 UTF-8、GB18030 和带 BOM 的 UTF-16。EPUB 
 | `SharedPreferences("appearance")` | 字号、字形、行距、边距、纸色、翻页及系统栏偏好 | `ReadingSettings` |
 | `SharedPreferences("novel-sources")` | 导入的规则、镜像地址、启停状态、内置源删除标记 | `SourceCatalog` |
 
-打开一本书时，`Library.opened` 将其加入书架并更新最近阅读顺序。`ShelfView` 以列表或图墙展示书架，置顶书籍排在前面。书架右上角和单本书的「⋯」菜单接入 `ShelfManagement`，处理单本或批量移除、移动分组及分组管理。移除会清除书架记录、阅读进度和听书书签，保留原文件和私有正文。解散分组会把书籍移回未分组。选择「删除分组及组内书籍」则会把确认的组内书籍一并移出书架。[书架数据](../app/src/main/java/com/jiyue/reader/Library.java) · [书架操作](../app/src/main/java/com/jiyue/reader/ShelfManagement.java)
+`Library.opened` 记录当前阅读的书，并更新已在架书籍的最近阅读顺序。本地导入会自动入架。在线书的阅读菜单和全屏播放器共用 `MainActivity.addOrVisitShelf`。首次点「加书架」保留阅读和听书位置，随后「去书架」可返回包含该书的分组或「全部」。下载只改变本地文件和格式标记。[按钮状态与书架记录](书库与阅读接口.md#在线缓存与手动下载)
+
+`ShelfView` 以列表或图墙展示书架，置顶书籍排在前面。书架右上角和单本书的「⋯」菜单接入 `ShelfManagement`，处理单本或批量移除、移动分组及分组管理。移除会清除书架记录、阅读进度和听书书签，保留原文件和私有正文。解散分组会把书籍移回未分组。选择「删除分组及组内书籍」则会把确认的组内书籍一并移出书架。[书架数据](../app/src/main/java/com/jiyue/reader/Library.java) · [书架操作](../app/src/main/java/com/jiyue/reader/ShelfManagement.java)
 
 ## 书源、搜索与在线阅读
 
@@ -56,13 +57,13 @@ TXT 以流式方式解码，支持 UTF-8、GB18030 和带 BOM 的 UTF-16。EPUB 
 
 1. [ShelfSearch](../app/src/main/java/com/jiyue/reader/ShelfSearch.java) 为查询分配序号，取消或替换查询后丢弃旧回调。工作线程调用 [NovelSearch.aggregate](../app/src/main/java/com/jiyue/reader/NovelSearch.java)，最多并行查询四个来源。每源从执行开始计时，预算 20 秒。
 2. 每源排序后最多保留 30 条。增量 `Report` 保留各版本的 `Hit` 与各源的排队、查询、成功或失败状态。主线程展示当前查询，合法的零命中响应也计入成功数。
-3. [OnlineResultsView](../app/src/main/java/com/jiyue/reader/OnlineResultsView.java) 按去掉首尾空白并转小写的书名和作者合并，缺少作者时用详情 URL 区分。[ResultIntroLoader](../app/src/main/java/com/jiyue/reader/ResultIntroLoader.java) 为合并后的前 100 本补取缺失简介，其余按可见性加载。用户在「下载来源」中选择版本，再决定直接阅读、续读或下载全本。
+3. [OnlineResultsView](../app/src/main/java/com/jiyue/reader/OnlineResultsView.java) 按去掉首尾空白并转小写的书名和作者合并，缺少作者时用详情 URL 区分。[ResultIntroLoader](../app/src/main/java/com/jiyue/reader/ResultIntroLoader.java) 为合并后的前 100 本补取缺失简介，其余按可见性加载。用户在「选择书源」中选择版本后直接阅读或续读，下载从阅读菜单发起。
 
 ### 从拿到第一页到离线可用
 
-`PendingBook` 实现 `NovelDownloader.Opening`。确认目录顺序和目标章后，`firstPage` 可先展示已取得的正文。整章就绪后进入正式阅读页，`Library.opened` 登记书籍。若章节链接一致，继续使用先读期间的偏移。预览阶段不能听书，完整正文若写缓存失败仍可留在内存阅读。
+`PendingBook` 实现 `NovelDownloader.Opening`。确认目录顺序和目标章后，`firstPage` 可先展示已取得的正文。整章就绪后进入正式阅读页，`Library.opened(book, false)` 记录当前书籍，保留原有的在架状态。若章节链接一致，继续使用先读期间的偏移。预览阶段不能听书，完整正文若写缓存失败仍可留在内存阅读。
 
-分页和滚屏都可在阅读页可见时预取目标章之后的两章。自动缓存由系统管理。手动下载优先复用已有文件并将完整缓存转入持久目录，缺章才向来源请求。范围下载使用进程内两条工作线程，离开阅读页后可以继续。整本下载完成后书架可显示「离线」，JY03 仍保存在线目录及来源信息。具体回调、进度和失败处理见[书源接口](书源接口.md)。
+分页和滚屏都可在阅读页可见时预取目标章之后的两章。自动缓存由系统管理。手动下载优先复用已有文件并将完整缓存转入持久目录，缺章才向来源请求。范围下载使用进程内两条工作线程，离开阅读页后可以继续。整本下载完成后菜单显示「已下载」，已在架书籍的格式显示「离线」，JY03 仍保存在线目录及来源信息。具体回调、进度和失败处理见[书源接口](书源接口.md)。
 
 ### 失败与换源
 
@@ -84,11 +85,24 @@ TXT 以流式方式解码，支持 UTF-8、GB18030 和带 BOM 的 UTF-16。EPUB 
 
 ## 离线听书
 
-[ReadingMenu](../app/src/main/java/com/jiyue/reader/ReadingMenu.java) 根据当前书籍 ID 和会话状态切换「听」入口与两个快捷操作。`MainActivity` 通过服务回调更新 [ReadAloudFloat](../app/src/main/java/com/jiyue/reader/ReadAloudFloat.java)，将它挂在当前 Activity 的内容容器上。正文和书架共用同一会话。打开目录、设置、听书面板或拖动阅读进度时暂时隐藏悬浮条，会话结束时移除。悬浮条只在应用内显示，无需系统悬浮窗权限。
+### 页面与会话
+
+应用同一时间只维护一个朗读会话。`MainActivity` 通过本地 Binder 订阅 [ReadAloudState](../app/src/main/java/com/jiyue/reader/ReadAloudState.java)，按书籍 ID 区分正在看的书和正在听的书。`PREPARING`、`PLAYING`、`PAUSED` 都算活动状态。翻页、收起播放器或切回书架时，会话仍由服务持有。
+
+| 界面 | 状态与职责 |
+| --- | --- |
+| [ReadingMenu](../app/src/main/java/com/jiyue/reader/ReadingMenu.java) | 本书没有活动会话时显示「听」。正在听本书时改为「去朗读页」「从本页读」。从菜单重新起听成功后回正文，失败时进入全屏页显示原因。 |
+| [ReadAloudPanel](../app/src/main/java/com/jiyue/reader/ReadAloudPanel.java) | `Layer.LISTEN` 覆盖阅读页。从此处起听后留在全屏页。工具行与进度提示共用位置，拖动时暂存章序，松手前若已换章则取消定位。配置变化时保存当前浮层和跟读模式。 |
+| [ReadAloudContent](../app/src/main/java/com/jiyue/reader/ReadAloudContent.java) | 封面与跟读共用可伸缩的内容区。跟读复用 `chapterText`，仅排版当前片段及前约 650、后约 900 个 UTF-16 单元，避免反复排版长章。播放且处于跟读模式时保持亮屏。 |
+| [ReadAloudFloat](../app/src/main/java/com/jiyue/reader/ReadAloudFloat.java) | 挂在 Activity 内容容器，正文与书架共用。打开目录、设置、全屏播放器或拖动阅读进度时暂时隐藏，会话结束时移除。无需系统悬浮窗权限。 |
+
+### 服务与播放
 
 阅读菜单通过 `MainActivity` 启动 [ReadAloudService](../app/src/main/java/com/jiyue/reader/ReadAloudService.java)。[ReadAloudSession](../app/src/main/java/com/jiyue/reader/ReadAloudSession.java) 根据原文偏移分段，管理播放、暂停、续听和章节切换。服务统一处理音频焦点、通知和锁屏媒体控制。在线书只读取已经下载或完整缓存的章节，缺章时保留待听位置。正式应用保留 `INTERNET` 权限，用于书源配置、搜索、预览、在线阅读和下载。内置听书不会为缺章请求书源。
 
 默认使用小燕。十个内置音色共用 [JiyueSpeech](../app/src/main/java/com/jiyue/reader/JiyueSpeech.java) 和 JNI 接口，按选择映射本地模型。自研 `libjiyue_tts.so` 在设备上合成 16 kHz 单声道 PCM16，由 AudioTrack 播放。试听使用随包 WAV。只有读者手动选择「系统语音」，服务才将正文片段交给设备上的 Android TTS 引擎，并筛选声明支持离线使用的中文音色。[听书流程及验收](离线听书实现方案.md) · [引擎构建说明](../native/jiyue-tts/README.md)
+
+语速是跨书籍的全局偏好。`ReadAloudService.setSpeed` 保存档位并通知会话。服务重连时，Activity 会同步等待期间的选择。内置音色通过 [SpeechPcmPlayer](../app/src/main/java/com/jiyue/reader/SpeechPcmPlayer.java) 调整当前段的播放速度，同时按新档位预合成下一段。系统语音或设备拒绝实时变速时，会话重新提交当前段的相应文本。详见[变速路径与回退条件](离线听书实现方案.md#播放中切换倍速)。
 
 ## 构建与回归入口
 
@@ -103,6 +117,7 @@ TXT 以流式方式解码，支持 UTF-8、GB18030 和带 BOM 的 UTF-16。EPUB 
 | 搜索排序、逐源状态和版本选择 | [NovelSearchTest](../app/src/test/java/com/jiyue/reader/NovelSearchTest.java) · [ShelfOnlineTest](../app/src/test/java/com/jiyue/reader/ShelfOnlineTest.java) |
 | 在线阅读、补章和换源 | [OnlineBookFlowTest](../app/src/test/java/com/jiyue/reader/OnlineBookFlowTest.java) · [NovelDownloaderTest](../app/src/test/java/com/jiyue/reader/NovelDownloaderTest.java) · [OnlineSourceSwitchTest](../app/src/test/java/com/jiyue/reader/OnlineSourceSwitchTest.java) |
 | 正式资源、JNI 和播放服务 | [JiyueAssetsTest](../app/src/test/java/com/jiyue/reader/JiyueAssetsTest.java) · [JiyueSpeechTest](../app/src/test/java/com/jiyue/reader/JiyueSpeechTest.java) · [ReadAloudServiceTest](../app/src/test/java/com/jiyue/reader/ReadAloudServiceTest.java) |
-| 听书入口、悬浮条与跨页控制 | [ReadAloudFlowTest](../app/src/test/java/com/jiyue/reader/ReadAloudFlowTest.java) · [ReadAloudSessionTest](../app/src/test/java/com/jiyue/reader/ReadAloudSessionTest.java) |
+| 全屏跟读、拖动定位、悬浮条与跨页控制 | [ReadAloudPanelTest](../app/src/test/java/com/jiyue/reader/ReadAloudPanelTest.java) · [ReadAloudFlowTest](../app/src/test/java/com/jiyue/reader/ReadAloudFlowTest.java) |
+| 播放中调速、预合成替换、片段重试和播放头确认 | [ReadAloudSessionTest](../app/src/test/java/com/jiyue/reader/ReadAloudSessionTest.java) · [JiyueSpeechTest](../app/src/test/java/com/jiyue/reader/JiyueSpeechTest.java) · [SpeechPcmPlayerTest](../app/src/test/java/com/jiyue/reader/SpeechPcmPlayerTest.java) |
 
 构建命令、APK 路径和最近一次本地报告见[文档首页](README.md)。

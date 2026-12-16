@@ -37,19 +37,16 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class OnlineResultsView extends LinearLayout {
-    interface Actions { void read(NovelSearch.Hit hit); void download(NovelSearch.Hit hit); }
     interface ReadAction { void read(NovelSearch.Hit hit, List<NovelSearch.Hit> editions); }
     private static final int PREFETCH_BOOKS = 100;
     private static final ExecutorService PREVIEWS = Executors.newFixedThreadPool(2,
             task -> new Thread(task, "jiyue-book-preview"));
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private final ReadingSettings appearance;
-    private final Consumer<NovelSearch.Hit> download;
     private final ReadAction read;
     private final TextView summary;
     private final TextView empty;
@@ -73,21 +70,10 @@ final class OnlineResultsView extends LinearLayout {
     private String query = "";
     private Pattern keyword;
 
-    OnlineResultsView(Context c, ReadingSettings appearance, Consumer<NovelSearch.Hit> download) {
-        this(c, appearance, (ReadAction) null, download);
-    }
-
-    OnlineResultsView(Context c, ReadingSettings appearance, Consumer<NovelSearch.Hit> read,
-                      Consumer<NovelSearch.Hit> download) {
-        this(c, appearance, read == null ? null : (hit, editions) -> read.accept(hit), download);
-    }
-
-    OnlineResultsView(Context c, ReadingSettings appearance, ReadAction read,
-                      Consumer<NovelSearch.Hit> download) {
+    OnlineResultsView(Context c, ReadingSettings appearance, ReadAction read) {
         super(c);
         this.appearance = appearance;
         this.read = read;
-        this.download = download;
         setOrientation(VERTICAL);
         summary = Ui.text(c, "", 13, appearance.panelInk(166));
         Ui.pad(summary, 18, 8);
@@ -381,7 +367,7 @@ final class OnlineResultsView extends LinearLayout {
         BookPreviewView preview = new BookPreviewView(c, appearance);
         panel.addView(preview, Ui.MATCH, Ui.WRAP);
         Ui.gap(panel, 16);
-        TextView heading = Ui.text(c, "下载来源", 15, appearance.panelText());
+        TextView heading = Ui.text(c, "选择书源", 15, appearance.panelText());
         Ui.bold(heading);
         panel.addView(heading);
         Ui.gap(panel, 8);
@@ -417,22 +403,16 @@ final class OnlineResultsView extends LinearLayout {
             if (selected != null) {
                 NovelSearch.Hit chosen = (NovelSearch.Hit) selected.getTag();
                 loadPreview(sheet, preview, chosen);
-                if (read != null && sheet.isShowing())
+                if (sheet.isShowing())
                     sheet.getButton(DialogInterface.BUTTON_POSITIVE).setText(readLabel(c, chosen));
             }
         });
         sheet.content(panel);
         sheet.action(DialogInterface.BUTTON_NEGATIVE, "返回", null);
-        if (read != null) sheet.action(DialogInterface.BUTTON_NEUTRAL, "下载全本", () -> {
+        sheet.action(DialogInterface.BUTTON_POSITIVE, readLabel(c, first), () -> {
             View selected = sources.findViewById(sources.getCheckedRadioButtonId());
             NovelSearch.Hit chosen = (NovelSearch.Hit) selected.getTag();
-            download.accept(chosen);
-        });
-        String readLabel = read == null ? "下载全本" : readLabel(c, first);
-        sheet.action(DialogInterface.BUTTON_POSITIVE, read == null ? "下载全本" : readLabel, () -> {
-            View selected = sources.findViewById(sources.getCheckedRadioButtonId());
-            NovelSearch.Hit chosen = (NovelSearch.Hit) selected.getTag();
-            if (read == null) download.accept(chosen); else read.read(chosen, new ArrayList<>(editions));
+            read.read(chosen, new ArrayList<>(editions));
         });
         details = sheet;
         sheet.setOnDismissListener(dialog -> {
@@ -442,13 +422,12 @@ final class OnlineResultsView extends LinearLayout {
             }
         });
         sheet.show();
-        if (read != null) sheet.getButton(DialogInterface.BUTTON_POSITIVE).setText(readLabel(c, first));
         loadPreview(sheet, preview, first);
     }
 
     private static String readLabel(Context context, NovelSearch.Hit hit) {
         try {
-            return new Library(context).books().contains(NovelDownloader.stableBookId(hit)) ? "继续阅读" : "直接阅读";
+            return new Library(context).onShelf(NovelDownloader.stableBookId(hit)) ? "继续阅读" : "直接阅读";
         } catch (IOException ignored) { return "直接阅读"; }
     }
 

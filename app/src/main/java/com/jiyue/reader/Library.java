@@ -81,13 +81,24 @@ final class Library {
         return ids;
     }
 
-    void opened(Book book) {
+    boolean onShelf(String id) {
+        synchronized (SHELF_LOCK) {
+            return ids("books").contains(id);
+        }
+    }
+
+    void opened(Book book) { opened(book, true); }
+
+    /** An active reading session can have a saved position without a shelf entry. */
+    void opened(Book book, boolean addToShelf) {
         synchronized (SHELF_LOCK) {
             List<String> ids = ids("books");
-            ids.remove(book.id);
-            ids.add(0, book.id);
-            prefs.edit().putString("books", new JSONArray(ids).toString())
-                    .putString("title." + book.id, book.title)
+            SharedPreferences.Editor edit = prefs.edit();
+            if (ids.remove(book.id) || addToShelf) {
+                ids.add(0, book.id);
+                edit.putString("books", new JSONArray(ids).toString());
+            }
+            edit.putString("title." + book.id, book.title)
                     .putInt("sections." + book.id, book.chapterCount())
                     .putString("active", book.id).apply();
         }
@@ -248,7 +259,7 @@ final class Library {
     boolean isPinned(String id) { return prefs.getBoolean("pinned." + id, false); }
     void setPinned(String id, boolean pinned) {
         synchronized (SHELF_LOCK) {
-            if (prefs.contains("sections." + id) || ids("books").contains(id)) {
+            if (ids("books").contains(id)) {
                 prefs.edit().putBoolean("pinned." + id, pinned).apply();
             }
         }
@@ -297,7 +308,7 @@ final class Library {
         }
     }
 
-    /** Stores the next resume position only while the book is still on the shelf. */
+    /** Ignore stale callbacks after removal, but allow bookmarks for direct reads. */
     boolean saveListenBookmark(String id, int chapter, int offset, boolean finished) {
         if (id == null || !id.matches("[0-9a-f]{64}")) return false;
         synchronized (SHELF_LOCK) {

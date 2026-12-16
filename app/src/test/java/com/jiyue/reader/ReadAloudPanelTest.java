@@ -4,7 +4,11 @@ import android.app.Activity;
 import android.content.DialogInterface;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.SeekBar;
 import android.view.MotionEvent;
+import android.os.SystemClock;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.graphics.Rect;
 import android.widget.ListView;
 import android.widget.RadioButton;
@@ -17,6 +21,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowDialog;
 
 import java.io.File;
@@ -33,7 +38,7 @@ import static org.junit.Assert.assertTrue;
 @Config(sdk = 34, qualifiers = "w412dp-h850dp-mdpi")
 public class ReadAloudPanelTest {
     private static final class RecordingActions implements ReadAloudPanel.Actions {
-        int dismiss, start, continueBookmark, toggle, previous, next, jump, stop;
+        int dismiss, start, continueBookmark, toggle, chapter = -1, offset, jump, stop, shelf;
         int installVoice, retryVoice, retry;
         ReadingVoice selected, preview;
         Runnable finished;
@@ -44,8 +49,8 @@ public class ReadAloudPanelTest {
         @Override public void startFromPage() { start++; }
         @Override public void continueBookmark() { continueBookmark++; }
         @Override public void toggle() { toggle++; }
-        @Override public void previous() { previous++; }
-        @Override public void next() { next++; }
+        @Override public void position(int target, int index) { chapter = target; offset = index; }
+        @Override public void shelf() { shelf++; }
         @Override public void jump() { jump++; }
         @Override public void stop() { stop++; }
         @Override public void speed(float value) { speed = value; }
@@ -87,6 +92,8 @@ public class ReadAloudPanelTest {
     }
 
     private static View find(View root, String value) {
+        if (root.getVisibility() != View.VISIBLE) return null;
+        if (value.equals(root.getContentDescription())) return root;
         if (root instanceof TextView && value.equals(((TextView) root).getText().toString())) return root;
         if (root instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) root;
@@ -116,7 +123,7 @@ public class ReadAloudPanelTest {
     }
 
     private ActionSheet openVoices() {
-        click(text("音色　" + ReadAloudPreferences.selectedVoice(activity).label()));
+        click(text("朗读音色 · " + ReadAloudPreferences.selectedVoice(activity).label()));
         ActionSheet sheet = (ActionSheet) ShadowDialog.getLatestDialog();
         assertTrue(sheet.isShowing());
         return sheet;
@@ -136,7 +143,7 @@ public class ReadAloudPanelTest {
 
     @Test public void voiceGroupsPreserveModelSlotsWhenSelectingAndReopening() {
         ReadAloudPreferences.saveSelectedVoice(activity, ReadingVoice.local(1));
-        panel.render(ReadAloudState.idle(1f), null, "", "预览句。", "第1章", true);
+        panel.render(ReadAloudState.idle(1f), null, 0, "预览句。", true, true);
         ActionSheet sheet = openVoices();
         View dialog = sheet.getWindow().getDecorView();
         ListView list = sheet.getListView();
@@ -158,7 +165,7 @@ public class ReadAloudPanelTest {
         assertFalse(sheet.isShowing());
 
         ReadAloudPreferences.saveSelectedVoice(activity, actions.selected);
-        panel.render(ReadAloudState.idle(1f), null, "", "预览句。", "第1章", true);
+        panel.render(ReadAloudState.idle(1f), null, 0, "预览句。", true, true);
         sheet = openVoices();
         assertTrue(find(sheet.getWindow().getDecorView(), "女声").isSelected());
         View selected = row(sheet.getListView(), 4, null);
@@ -170,7 +177,7 @@ public class ReadAloudPanelTest {
     @Test public void previewSurvivesPanelUpdatesButStopsOnChangeAndDetach() {
         ReadAloudPreferences.saveSelectedVoice(activity, ReadingVoice.local(0));
         panel.render(new ReadAloudState(ReadAloudState.Phase.PLAYING, book.id, book.title,
-                "第1章", "句子。", "", 0, 2, 3, 1f, false), null, "", "", "第1章", true);
+                "第1章", "句子。", "", 0, 2, 3, 1f, false), null, 0, "", true, true);
         ActionSheet sheet = openVoices();
         ListView list = sheet.getListView();
         View recycled = row(list, 0, null);
@@ -178,7 +185,7 @@ public class ReadAloudPanelTest {
         assertEquals(ReadingVoice.local(0), actions.preview);
         Runnable oldCompletion = actions.finished;
         panel.render(new ReadAloudState(ReadAloudState.Phase.PAUSED, book.id, book.title,
-                "第1章", "句子。", "", 0, 2, 3, 1f, false), null, "", "", "第1章", true);
+                "第1章", "句子。", "", 0, 2, 3, 1f, false), null, 0, "", true, true);
         assertTrue(sheet.isShowing());
         recycled = row(list, 1, recycled);
         click(find(recycled, "试听"));
@@ -199,7 +206,7 @@ public class ReadAloudPanelTest {
     @Test public void changeGroupCancelAndApplyStopOnlyTheCurrentPreview() {
         ReadAloudPreferences.saveSelectedVoice(activity, ReadingVoice.local(0));
         panel.render(new ReadAloudState(ReadAloudState.Phase.PAUSED, book.id, book.title,
-                "第1章", "句子。", "", 0, 2, 3, 1f, false), null, "", "", "第1章", true);
+                "第1章", "句子。", "", 0, 2, 3, 1f, false), null, 0, "", true, true);
         ActionSheet sheet = openVoices();
         ListView list = sheet.getListView();
         click(find(row(list, 0, null), "试听"));
@@ -223,25 +230,21 @@ public class ReadAloudPanelTest {
         assertEquals(ReadingVoice.local(2), actions.selected);
     }
 
-    @Test public void panelIsCenteredInsideSafeInsetsAndBackdropDismisses() {
+    @Test public void fullPlayerRespectsSafeInsetsAndCollapsesOnlyOnRequest() {
         panel.setSafeInsets(0, 24, 0, 48);
-        panel.render(ReadAloudState.idle(1f), null, "", "预览句。", "第1章", true);
+        panel.render(ReadAloudState.idle(1f), null, 0, "预览句。", true, false);
         panel.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY));
-        panel.layout(0, 0, 320, 480);
-        ScrollView scroller = scroll(panel);
-        assertNotNull(scroller);
-        assertEquals(10, scroller.getLeft(), 1);
-        assertEquals(24 + (480 - 24 - 48 - scroller.getHeight()) / 2, scroller.getTop(), 1);
-        assertEquals(310, scroller.getRight(), 1);
-        long now = android.os.SystemClock.uptimeMillis();
-        MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 160, 30, 0);
-        MotionEvent up = MotionEvent.obtain(now, now + 10, MotionEvent.ACTION_UP, 160, 30, 0);
-        panel.dispatchTouchEvent(down);
-        panel.dispatchTouchEvent(up);
-        down.recycle();
-        up.recycle();
-        Robolectric.flushForegroundThreadScheduler();
+                View.MeasureSpec.makeMeasureSpec(568, View.MeasureSpec.EXACTLY));
+        panel.layout(0, 0, 320, 568);
+        ScrollView viewport = scroll(panel);
+        assertEquals(0, viewport.getLeft());
+        assertEquals(24, viewport.getTop());
+        assertEquals(320, viewport.getRight());
+        assertEquals(520, viewport.getBottom());
+        click(text("加书架"));
+        assertEquals(1, actions.shelf);
+        assertEquals(0, actions.dismiss);
+        click(text("收起听书面板"));
         assertEquals(1, actions.dismiss);
     }
 
@@ -249,7 +252,7 @@ public class ReadAloudPanelTest {
         ReadAloudState playing = new ReadAloudState(ReadAloudState.Phase.PLAYING, book.id,
                 book.title, "第1章", "正在读的句子。", "", 0, 2, 3, 1f, false);
         panel.setSafeInsets(0, 24, 48, 0);
-        panel.render(playing, null, "", "", "第1章", true);
+        panel.render(playing, null, 0, "", true, true);
         panel.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(240, View.MeasureSpec.EXACTLY));
         panel.layout(0, 0, 480, 240);
@@ -272,24 +275,25 @@ public class ReadAloudPanelTest {
     }
 
     @Test public void idlePanelStartsFromPageAndContinuesBookmark() {
-        panel.render(ReadAloudState.idle(1f), null, "", "这是起听句。", "第1章", true);
-        assertNotNull(text("阅读位置 · 第1章"));
+        panel.render(ReadAloudState.idle(1f), null, 0, "这是起听句。", true, true);
+        assertNotNull(text("第1章"));
         assertNotNull(text("起听句：这是起听句。"));
         click(text("从当前页听"));
         assertEquals(1, actions.start);
-        assertNotNull(text("合上面板或锁屏后会继续播放。"));
+        assertNotNull(text("去书架"));
     }
 
     @Test public void bookmarkPrioritizesContinueAndFinishedShowsCompletion() {
         panel.render(ReadAloudState.idle(1f), new Library.ListenBookmark(1, 5, false),
-                "第2章", "预览句。", "第1章", true);
-        assertNotNull(text("继续听 · 第2章"));
+                0, "预览句。", true, true);
+        assertNotNull(text("第2章"));
+        assertNotNull(text("阅读位置 · 第1章"));
         click(text("继续听"));
         assertEquals(1, actions.continueBookmark);
         click(text("从当前页听"));
         assertEquals(1, actions.start);
         panel.render(ReadAloudState.idle(1f), new Library.ListenBookmark(1, 2, true),
-                "第2章", "", "第2章", true);
+                1, "", true, true);
         assertNotNull(text("已听完"));
         assertEquals(null, text("继续听"));
     }
@@ -297,32 +301,138 @@ public class ReadAloudPanelTest {
     @Test public void activePanelControlsPlaybackAndSpeed() {
         ReadAloudState playing = new ReadAloudState(ReadAloudState.Phase.PLAYING, book.id,
                 book.title, "第1章", "正在读的句子。", "", 0, 2, 3, 1f, false);
-        panel.render(playing, null, "", "", "第1章", true);
+        panel.render(playing, null, 0, "", true, true);
         assertNotNull(text("正在朗读"));
-        assertNotNull(text("「正在读的句子。」"));
+        assertNotNull(text("正在读的句子。"));
         assertFalse(text("上一章").isEnabled());
         assertTrue(text("下一章").isEnabled());
         click(text("暂停"));
         assertEquals(1, actions.toggle);
         click(text("下一章"));
-        assertEquals(1, actions.next);
+        assertEquals(1, actions.chapter);
         click(text("跳到朗读处"));
         assertEquals(1, actions.jump);
-        click(text("1.5×"));
+        click(text("语速 1.0×"));
+        ActionSheet speeds = (ActionSheet) ShadowDialog.getLatestDialog();
+        click(find(speeds.getWindow().getDecorView(), "1.5×"));
         assertEquals(1.5f, actions.speed, 0.001f);
         click(text("结束听书"));
         assertEquals(1, actions.stop);
         panel.render(new ReadAloudState(ReadAloudState.Phase.PAUSED, book.id, book.title,
-                "第1章", "正在读的句子。", "", 0, 2, 3, 1.5f, false), null, "", "", "第1章", true);
+                "第1章", "正在读的句子。", "", 0, 2, 3, 1.5f, false), null, 0, "", true, true);
         assertNotNull(text("已暂停"));
         click(text("继续"));
         assertEquals(2, actions.toggle);
     }
 
+    private ReadAloudState chapterState(int index, int offset) {
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < 400; i++) text.append("山间晨雾。");
+        return new ReadAloudState(ReadAloudState.Phase.PLAYING, book.id, book.title,
+                book.chapterTitle(index), "山间晨雾。", "", index, 2, offset, 1f, false,
+                text.length(), text.toString());
+    }
+
+    private void narrowLayout() {
+        panel.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(568, View.MeasureSpec.EXACTLY));
+        panel.layout(0, 0, 320, 568);
+    }
+
+    private Rect bounds(View view) {
+        Rect result = new Rect(0, 0, view.getWidth(), view.getHeight());
+        panel.offsetDescendantRectToMyCoords(view, result);
+        return result;
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test public void transcriptFollowsTheSentenceWithoutMovingControlsOnSmallScreens() {
+        panel.setSafeInsets(0, 24, 0, 48);
+        panel.render(chapterState(0, 700), null, 0, "", true, true);
+        narrowLayout();
+        Rect play = bounds(text("暂停"));
+        assertEquals(64, play.width());
+        assertEquals(160, play.centerX());
+        assertTrue(bounds(text("朗读音色 · 小燕 · 讯飞")).bottom <= 520);
+        assertEquals(null, text("评论"));
+        assertEquals(null, text("投月票"));
+        click(text("上一句"));
+        assertEquals(699, actions.offset);
+        click(text("下一句"));
+        assertEquals(705, actions.offset);
+        click(text("看原文"));
+        narrowLayout();
+        assertEquals(play, bounds(text("暂停")));
+        assertTrue(panel.getKeepScreenOn());
+        assertFalse(scroll(panel).canScrollVertically(1));
+        ScrollView transcript = scroll(scroll(panel).getChildAt(0));
+        assertTrue(transcript.getScrollY() > 0);
+        Spanned words = (Spanned) ((TextView) transcript.getChildAt(0)).getText();
+        ForegroundColorSpan[] spans = words.getSpans(0, words.length(), ForegroundColorSpan.class);
+        assertEquals(1, spans.length);
+        assertEquals("山间晨雾。", words.subSequence(words.getSpanStart(spans[0]),
+                words.getSpanEnd(spans[0])).toString());
+        panel.render(chapterState(0, 705), null, 0, "", true, true);
+        narrowLayout();
+        assertEquals(play, bounds(text("暂停")));
+        click(text("看封面"));
+        assertFalse(panel.getKeepScreenOn());
+    }
+
+    private void touch(SeekBar bar, int event, float fraction) {
+        long time = SystemClock.uptimeMillis();
+        MotionEvent motion = MotionEvent.obtain(time, time, event,
+                bar.getWidth() * fraction, bar.getHeight() / 2f, 0);
+        bar.onTouchEvent(motion);
+        motion.recycle();
+    }
+
+    @Test public void scrubbingWaitsUntilReleaseAndDoesNotSeekIntoANewChapter() {
+        panel.render(chapterState(0, 300), null, 0, "", true, true);
+        narrowLayout();
+        SeekBar bar = (SeekBar) text("章内听书进度");
+        touch(bar, MotionEvent.ACTION_DOWN, .15f);
+        touch(bar, MotionEvent.ACTION_MOVE, .5f);
+        assertEquals(null, text("看原文"));
+        assertNotNull(text("本章 50.0%"));
+        panel.render(chapterState(0, 305), null, 0, "", true, true);
+        assertEquals(500, bar.getProgress());
+        assertEquals(-1, actions.chapter);
+        touch(bar, MotionEvent.ACTION_UP, .5f);
+        assertEquals(0, actions.chapter);
+        assertEquals(1000, actions.offset);
+        assertNotNull(text("看原文"));
+        touch(bar, MotionEvent.ACTION_DOWN, .5f);
+        touch(bar, MotionEvent.ACTION_MOVE, .75f);
+        panel.render(chapterState(1, 0), null, 0, "", true, true);
+        touch(bar, MotionEvent.ACTION_UP, .8f);
+        assertEquals(0, actions.chapter);
+        assertEquals(0, bar.getProgress());
+    }
+
+    @Test public void directorySelectsAPlaybackChapterAndReturnsToPlayer() {
+        panel.render(chapterState(0, 300), null, 0, "", true, true);
+        narrowLayout();
+        click(text("目录"));
+        android.app.Dialog dialog = ShadowDialog.getLatestDialog();
+        assertTrue(dialog.isShowing());
+        assertEquals(android.view.Gravity.BOTTOM, dialog.getWindow().getAttributes().gravity);
+        android.view.ViewGroup root = (ViewGroup) dialog.findViewById(android.R.id.content);
+        ChapterDirectory directory = (ChapterDirectory) root.getChildAt(0);
+        ListView list = (ListView) directory.getChildAt(directory.getChildCount() - 1);
+        assertEquals(2, list.getCount());
+        list.performItemClick(row(list, 1, null), 1, 1);
+        assertFalse(dialog.isShowing());
+        assertEquals(1, actions.chapter);
+        assertEquals(0, actions.offset);
+        assertEquals(0, actions.dismiss);
+        assertNotNull(text("暂停"));
+    }
+
     @Test public void voiceMissingOffersInstallAndRecheck() {
         ReadAloudState state = new ReadAloudState(ReadAloudState.Phase.ERROR, book.id, book.title,
                 "第1章", "", "此设备尚无可用的中文离线语音", 0, 2, 0, 1f, true);
-        panel.render(state, null, "", "", "第1章", true);
+        panel.render(state, null, 0, "", true, true);
         assertNotNull(text("缺少离线音色"));
         assertNotNull(text("此设备尚无可用的中文离线语音"));
         openVoices();
@@ -338,14 +448,13 @@ public class ReadAloudPanelTest {
     @Test public void genericErrorOffersRetryAndOtherBookNote() {
         ReadAloudState state = new ReadAloudState(ReadAloudState.Phase.ERROR, book.id, book.title,
                 "第1章", "", "无法读取「第1章」：本机没有这一节。", 0, 2, 0, 1f, false);
-        panel.render(state, null, "", "", "第1章", true);
+        panel.render(state, null, 0, "", true, true);
         assertNotNull(text("听书中断"));
         click(text("重试"));
         assertEquals(1, actions.retry);
         ReadAloudState other = new ReadAloudState(ReadAloudState.Phase.PLAYING, "other-book",
                 "另一本书", "第1章", "句子。", "", 0, 1, 0, 1f, false);
-        panel.render(other, null, "", "预览", "第1章", true);
-        assertNotNull(text("正在听《另一本书》"));
-        assertNotNull(text("开始本书会结束当前听书，并保存原书进度。"));
+        panel.render(other, null, 0, "预览", true, true);
+        assertNotNull(text("正在听《另一本书》\n开始本书会结束当前听书，并保存原书进度。"));
     }
 }

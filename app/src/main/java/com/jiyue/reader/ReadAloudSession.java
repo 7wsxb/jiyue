@@ -13,6 +13,8 @@ final class ReadAloudSession {
     private static final AtomicInteger INSTANCES = new AtomicInteger();
     interface Speech {
         void setSpeed(float speed);
+        /** True when the active audio can be retimed in place. */
+        default boolean changeSpeed(float speed) { return false; }
         boolean speak(String text, String utteranceId);
         default void prepareNext(String text) {}
         void stop();
@@ -48,6 +50,7 @@ final class ReadAloudSession {
     private SpeechSegmenter.Segment nextSegment;
     private int generation;
     private String utteranceId;
+    private int submittedFrom, rangeStart;
     private int speechCounter;
     private final int instanceId = INSTANCES.incrementAndGet();
 
@@ -79,8 +82,28 @@ final class ReadAloudSession {
     }
 
     void setSpeed(float value) {
+        if (speed == value) return;
         speed = value;
+        if (utteranceId != null && !speech.changeSpeed(value)) {
+            restartUtterance(utteranceId);
+            return;
+        }
         publish();
+    }
+
+    void onSentenceRange(String id, int start) {
+        if (id == null || !id.equals(utteranceId) || start < 0
+                || start >= sentence.length() - submittedFrom) return;
+        // A system TTS range is relative to the last submitted suffix.
+        int position = submittedFrom + start;
+        if (!Character.isLowSurrogate(sentence.charAt(position))) rangeStart = Math.max(rangeStart, position);
+    }
+
+    void restartUtterance(String id) {
+        if (id == null || !id.equals(utteranceId)) return;
+        utteranceId = null;
+        speech.stop();
+        submitUtterance();
     }
 
     void pause() {
@@ -138,11 +161,11 @@ final class ReadAloudSession {
     }
 
     void nextChapter() {
-        skipChapter(1);
+        seekTo(chapter + 1, 0);
     }
 
     void previousChapter() {
-        skipChapter(-1);
+        seekTo(chapter - 1, 0);
     }
 
     void fail(String reason, boolean missingVoice) {
@@ -188,10 +211,28 @@ final class ReadAloudSession {
         failInternal("语音引擎长时间没有响应，请重试。", false);
     }
 
-    private void skipChapter(int delta) {
+    void seekTo(int target, int targetOffset) {
         if (bookId.isEmpty() || chapterCount == 0) return;
-        int target = chapter + delta;
         if (target < 0 || target >= chapterCount) return;
+        if (target == chapter && !text.isEmpty() && phase != ReadAloudState.Phase.ERROR) {
+            // Reuse the already loaded chapter. A drag to 100% selects its last sentence.
+            int at = Math.min(targetOffset, text.length() - 1);
+            while (at > 0 && SpeechSegmenter.isWhitespace(text.charAt(at))) at--;
+            SpeechSegmenter.Segment selected = SpeechSegmenter.firstAtOrAfter(text, at, maxLength);
+            if (selected == null) return;
+            ++generation;
+            utteranceId = null;
+            speech.stop();
+            if (phase == ReadAloudState.Phase.PAUSED) {
+                offset = selected.start;
+                sentence = selected.text;
+                commitBookmark(chapter, offset, false);
+                publish();
+            } else {
+                speakCurrent(selected);
+            }
+            return;
+        }
         if (phase == ReadAloudState.Phase.PAUSED) {
             ++generation;
             source.cancel();
@@ -199,17 +240,17 @@ final class ReadAloudSession {
             speech.stop();
             chapter = target;
             chapterTitle = titles.get(target);
-            offset = 0;
+            offset = Math.max(0, targetOffset);
             sentence = "";
             message = "";
             text = "";
             nextSegment = null;
-            commitBookmark(chapter, 0, false);
+            commitBookmark(chapter, offset, false);
             publish();
         } else if (phase == ReadAloudState.Phase.PLAYING || phase == ReadAloudState.Phase.PREPARING
                 || phase == ReadAloudState.Phase.ERROR) {
-            commitBookmark(target, 0, false);
-            loadChapter(target, 0);
+            commitBookmark(target, targetOffset, false);
+            loadChapter(target, targetOffset);
         }
     }
 
@@ -301,13 +342,20 @@ final class ReadAloudSession {
         offset = segment.start;
         sentence = segment.text;
         chapterTitle = titles.get(chapter);
+        rangeStart = 0;
+        submitUtterance();
+    }
+
+    private void submitUtterance() {
+        submittedFrom = rangeStart;
         ++generation;
         String id = "ra:" + instanceId + ":" + (++speechCounter) + ":" + generation;
         utteranceId = id;
         phase = ReadAloudState.Phase.PREPARING;
         publish();
+        if (!id.equals(utteranceId)) return;
         speech.setSpeed(speed);
-        if (!speech.speak(segment.text, id) && id.equals(utteranceId)) {
+        if (!speech.speak(sentence.substring(submittedFrom), id) && id.equals(utteranceId)) {
             utteranceId = null;
             failInternal("语音引擎未能开始朗读，请重试。", false);
         } else if (id.equals(utteranceId) && nextSegment != null) {

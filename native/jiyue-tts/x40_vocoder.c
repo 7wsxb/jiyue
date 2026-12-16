@@ -10,6 +10,7 @@ double sqrt(double);
 #endif
 
 enum { FFT = 512, HALF = 256, HOP = 80, BLOCK = 64, RATE = 16000 };
+enum { RADIUS = 24 };
 typedef struct { double r, i; } Complex;
 typedef struct {
     Complex roots[HALF], filter[FFT], source[FFT];
@@ -83,6 +84,11 @@ static double noise(uint32_t x) {
     return (sum - 510) / 147.80054127099805;
 }
 
+static double pulse_sinc(double x) {
+    const double a = 3.141592653589793 * .91 * x;
+    return a > -1e-12 && a < 1e-12 ? 1 : sin(a) / a;
+}
+
 static double pitch(const float *frames, int t, int n) {
     const float *cur = frames + 50*t;
     if (cur[44] < .5f) return 100;
@@ -107,8 +113,25 @@ static void excite(const float *frames, int n, double *pulses) {
             phase -= 1;
             double period = RATE / hz, weight = phase * period;
             double amplitude = sqrt(period);
-            if (i > 0) pulses[i-1] += weight * amplitude;
-            pulses[i] += (1 - weight) * amplitude;
+            /* Window the periodic source at 0.91 times Nyquist with a Blackman window.
+             * The three-point quadrature preserves the triangular pulse's
+             * second and fourth moments while limiting the periodic source. */
+            const double s = sqrt(.4);
+            double kernel[2*RADIUS], sum = 0;
+            for (int k = -RADIUS; k < RADIUS; ++k) {
+                double x = k + weight;
+                double win = .42 + .5*cos(3.141592653589793*x/RADIUS) +
+                             .08*cos(2*3.141592653589793*x/RADIUS);
+                kernel[k + RADIUS] = (7.0/12*pulse_sinc(x) +
+                                      5.0/24*(pulse_sinc(x + s) + pulse_sinc(x - s))) * win;
+                sum += kernel[k + RADIUS];
+            }
+            for (int k = -RADIUS; k < RADIUS; ++k) {
+                int j = i + k;
+                if (j >= 0 && j < n*HOP) {
+                    pulses[j] += amplitude * kernel[k + RADIUS] / sum;
+                }
+            }
         }
     }
 }

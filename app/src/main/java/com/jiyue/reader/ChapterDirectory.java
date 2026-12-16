@@ -33,6 +33,11 @@ final class ChapterDirectory extends LinearLayout {
 
     ChapterDirectory(Context context, Book book, int current, ReadingSettings appearance,
                      Runnable close, IntConsumer open) {
+        this(context, book, current, appearance, close, open, false);
+    }
+
+    ChapterDirectory(Context context, Book book, int current, ReadingSettings appearance,
+                     Runnable close, IntConsumer open, boolean listening) {
         super(context);
         this.book = book;
         setOrientation(VERTICAL);
@@ -43,7 +48,7 @@ final class ChapterDirectory extends LinearLayout {
         int accent = appearance.dark() ? 0xFFFF8990 : 0xFFC73841;
 
         FrameLayout header = new FrameLayout(context);
-        ImageButton back = ReadingMenu.backButton(context, "返回阅读", close);
+        ImageButton back = ReadingMenu.backButton(context, listening ? "返回听书" : "返回阅读", close);
         back.setColorFilter(ink);
         header.addView(back, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.START | Gravity.CENTER_VERTICAL));
         TextView title = Ui.text(context, "目录", 17, ink);
@@ -88,7 +93,7 @@ final class ChapterDirectory extends LinearLayout {
                 row.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
                 int color = !book.isOnline() || available.get(position) ? ink : uncachedInk;
                 row.setTextColor(active ? accent : color);
-                row.setContentDescription(active ? "当前阅读，" + getItem(position) : null);
+                row.setContentDescription(active ? (listening ? "当前听书，" : "当前阅读，") + getItem(position) : null);
                 return row;
             }
         });
