@@ -52,12 +52,15 @@ public class ReadAloudServiceTest {
         app = RuntimeEnvironment.getApplication();
         ReadAloudPreferences.saveSelectedVoice(app, ReadingVoice.SYSTEM);
         ShadowTextToSpeech.reset();
+        storeChapter("第一句。第二句！");
+    }
+
+    private void storeChapter(String text) throws Exception {
         StringBuilder idBuilder = new StringBuilder();
         for (int i = 0; i < 64; i++) idBuilder.append('d');
         String id = idBuilder.toString();
         File dir = new File(new File(app.getFilesDir(), "books"), id);
         assertTrue(dir.isDirectory() || dir.mkdirs());
-        String text = "第一句。第二句！";
         Files.write(new File(dir, "0.txt").toPath(), text.getBytes(StandardCharsets.UTF_8));
         Book.writeIndex(new File(dir, "index"), "听书测试",
                 Collections.singletonList("第1章"), new int[]{0, text.length()});
@@ -120,6 +123,8 @@ public class ReadAloudServiceTest {
     }
 
     @Test public void embeddedReadingResumesWithSelectedVoiceAndSpeedWithoutSystemTts() throws Exception {
+        storeChapter("第一句。第二句！\n\n第三句。");
+        String batch = "第一句。\n第二句！";
         ReadAloudPreferences.saveSelectedVoice(app, ReadingVoice.local(0));
         controller = Robolectric.buildService(ReadAloudService.class).create();
         service = controller.get();
@@ -127,6 +132,10 @@ public class ReadAloudServiceTest {
         JiyueSpeech.Model model = new JiyueSpeech.Model() {
             @Override public boolean generate(String text, int sid, float rate, JiyueTts.Sink sink) {
                 generated.add(text + sid + "/" + rate);
+                if (text.equals(batch)) {
+                    return sink.onPcm(new short[] { 100 }, 0, 4)
+                            && sink.onPcm(new short[] { 200 }, 5, text.length());
+                }
                 return sink.onPcm(new short[] { 100, 200 }, 0, text.length());
             }
             @Override public void release() {}
@@ -135,14 +144,15 @@ public class ReadAloudServiceTest {
         List<Float> liveSpeeds = new CopyOnWriteArrayList<>();
         SpeechPcmPlayer player = new SpeechPcmPlayer(rate -> new SpeechPcmPlayer.Output() {
             boolean started;
+            int written;
             @Override public int bufferFrames() { return 2; }
-            @Override public int write(short[] data, int offset, int count) { return count; }
+            @Override public int write(short[] data, int offset, int count) { written += count; return count; }
             @Override public void start() { started = true; }
             @Override public void setSpeed(float factor) throws SpeechPcmPlayer.SpeedRejected {
                 if (factor == 2f) throw new SpeechPcmPlayer.SpeedRejected(new IllegalArgumentException());
                 liveSpeeds.add(factor);
             }
-            @Override public long played() { return !started ? 0 : hold.get() ? 1 : 2; }
+            @Override public long played() { return !started ? 0 : Math.min(written, hold.get() ? 1 : 2); }
             @Override public void close(boolean discard) {}
         });
         ReflectionHelpers.setField(service, "localSpeech",
@@ -151,16 +161,16 @@ public class ReadAloudServiceTest {
         service.addClient(states::add);
         service.onStartCommand(startIntent(), 0, 1);
         await(() -> states.get(states.size() - 1).phase == ReadAloudState.Phase.PLAYING);
-        assertEquals("第一句。0/1.0", generated.get(0));
+        assertEquals(batch + "0/1.0", generated.get(0));
         service.setSpeed(1.25f);
-        await(() -> liveSpeeds.contains(1.25f) && generated.contains("第二句！0/1.25"));
+        await(() -> liveSpeeds.contains(1.25f) && generated.contains("第三句。0/1.25"));
         assertEquals(1.25f, ReadAloudPreferences.speed(app), .001f);
         assertEquals(ReadAloudState.Phase.PLAYING, states.get(states.size() - 1).phase);
         assertEquals(0, states.get(states.size() - 1).offset);
-        assertFalse(generated.contains("第一句。0/1.25"));
+        assertFalse(generated.contains(batch + "0/1.25"));
         // A device that rejects the live factor must recover without a manual stop/start.
         service.setSpeed(2f);
-        await(() -> generated.contains("第一句。0/2.0")
+        await(() -> generated.contains(batch + "0/2.0")
                 && states.get(states.size() - 1).phase == ReadAloudState.Phase.PLAYING);
         assertEquals("第一句。", states.get(states.size() - 1).sentence);
         service.pauseListening();
@@ -170,8 +180,10 @@ public class ReadAloudServiceTest {
         hold.set(false);
         service.resumeListening();
         await(() -> states.get(states.size() - 1).phase == ReadAloudState.Phase.FINISHED);
-        assertEquals("第一句。9/1.5", generated.get(generated.size() - 2));
-        assertEquals("第二句！9/1.5", generated.get(generated.size() - 1));
+        assertEquals(batch + "9/1.5", generated.get(generated.size() - 2));
+        assertEquals("第三句。9/1.5", generated.get(generated.size() - 1));
+        assertTrue(states.stream().anyMatch(s -> s.phase == ReadAloudState.Phase.PLAYING
+                && s.offset == 4 && s.sentence.equals("第二句！")));
         assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance());
         assertTrue(new Library(app).listenBookmark(book.id).finished);
     }
@@ -249,6 +261,26 @@ public class ReadAloudServiceTest {
         Library.ListenBookmark bookmark = new Library(app).listenBookmark(book.id);
         assertTrue(bookmark.finished);
         assertEquals(8, bookmark.offset);
+    }
+
+    @Test public void restartingSystemVoiceHonorsAnEarlierShorterVoicesBookmark() throws Exception {
+        String text = new String(new char[42]).replace('\0', '云') + "山脚下有一条小路。";
+        storeChapter(text);
+        ShadowTextToSpeech.addLanguageAvailability(Locale.SIMPLIFIED_CHINESE);
+        ShadowTextToSpeech.addVoice(new Voice("zh-CN-test", Locale.SIMPLIFIED_CHINESE,
+                400, 100, false, Collections.emptySet()));
+        controller = Robolectric.buildService(ReadAloudService.class).create();
+        service = controller.get();
+        List<ReadAloudState> states = new ArrayList<>();
+        service.addClient(states::add);
+        service.onStartCommand(startIntent().putExtra(ReadAloudService.EXTRA_OFFSET, 42)
+                .putExtra(ReadAloudService.EXTRA_FROM_BOOKMARK, true), 0, 1);
+        initTts();
+        await(() -> states.get(states.size() - 1).phase == ReadAloudState.Phase.FINISHED);
+        assertTrue(states.stream().anyMatch(s -> s.phase == ReadAloudState.Phase.PLAYING
+                && s.offset == 42 && s.sentence.equals(text.substring(42))));
+        assertFalse(states.stream().anyMatch(s -> s.phase == ReadAloudState.Phase.PLAYING
+                && s.offset < 42));
     }
 
     @Test public void retryAfterMissingVoiceCanFinishTheBook() throws Exception {

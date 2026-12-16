@@ -20,6 +20,7 @@ import static org.junit.Assert.assertTrue;
 public class ReadAloudSessionTest {
     private static final class FakeSpeech implements ReadAloudSession.Speech {
         final List<String> texts = new ArrayList<>();
+        final List<String> prepared = new ArrayList<>();
         final List<String> ids = new ArrayList<>();
         final List<Float> speeds = new ArrayList<>();
         int stops;
@@ -32,6 +33,7 @@ public class ReadAloudSessionTest {
             return accept;
         }
         @Override public void stop() { stops++; }
+        @Override public void prepareNext(String text) { prepared.add(text); }
         String lastId() { return ids.isEmpty() ? null : ids.get(ids.size() - 1); }
     }
 
@@ -87,7 +89,72 @@ public class ReadAloudSessionTest {
 
     private static ReadAloudSession session(FakeSpeech speech, FakeSource source, Recorder recorder,
                                             float speed) {
-        return new ReadAloudSession(speech, source, recorder, 160, speed);
+        return new ReadAloudSession(speech, source, recorder, ReadingVoice.SYSTEM, speed);
+    }
+
+    @Test public void batchProgressUsesOriginalOffsetsForHighlightsBookmarksAndRetry() {
+        FakeSpeech speech = new FakeSpeech();
+        FakeSource source = new FakeSource();
+        Recorder recorder = new Recorder();
+        String chapter = "　同一句。  同一句。\r\n　🌙晚安！\n\n下一段。";
+        source.chapters.put(0, chapter);
+        ReadAloudSession session = new ReadAloudSession(speech, source, recorder, ReadingVoice.local(0), 1f);
+        session.start("book", "书", Arrays.asList("第一节"), 0, 0);
+        String id = speech.lastId();
+        assertEquals("同一句。\n同一句。\n🌙晚安！", speech.texts.get(0));
+        assertEquals(Arrays.asList("下一段。"), speech.prepared);
+        assertEquals(0, recorder.lastBookmark().offset);
+        session.onSentenceStart(id);
+        ReadAloudState first = recorder.last();
+        session.onSentenceRange(id, 0);
+        session.onSentenceRange(id, 2); // Native split inside one logical sentence.
+        assertEquals(1, recorder.bookmarks.size());
+        session.onSentenceRange(id, 5);
+        assertEquals(chapter.indexOf("  "), recorder.lastBookmark().offset);
+        assertEquals(chapter.lastIndexOf("同一句"), recorder.last().sentenceStart());
+        assertTrue(recorder.last().continuesAfter(first));
+        assertTrue(recorder.last().matchesSentence(chapter));
+        session.onSentenceRange(id, 0);
+        session.onSentenceRange(id, 999);
+        assertEquals(2, recorder.bookmarks.size());
+        session.restartUtterance(id);
+        assertEquals("同一句。\n🌙晚安！", speech.texts.get(1));
+        session.onSentenceRange(id, 10); // old job
+        assertEquals(2, recorder.bookmarks.size());
+        session.onSentenceStart(speech.lastId());
+        session.onSentenceRange(speech.lastId(), 5);
+        assertEquals(chapter.indexOf("　🌙"), recorder.lastBookmark().offset);
+        assertEquals("🌙晚安！", recorder.last().sentence);
+        session.onSentenceDone(speech.lastId());
+        assertEquals("下一段。", speech.texts.get(2));
+        assertEquals(chapter.indexOf("下一段"), recorder.last().offset);
+    }
+
+    @Test public void pauseSeekAndResumeStayOnTheAudibleSentenceInsideABatch() {
+        FakeSpeech speech = new FakeSpeech();
+        FakeSource source = new FakeSource();
+        Recorder recorder = new Recorder();
+        source.chapters.put(0, "甲。乙。丙。");
+        source.chapters.put(1, "丁。");
+        ReadAloudSession session = new ReadAloudSession(speech, source, recorder, ReadingVoice.local(8), 1f);
+        session.start("book", "书", Arrays.asList("上", "下"), 0, 0);
+        String id = speech.lastId();
+        session.onSentenceStart(id);
+        session.onSentenceRange(id, 3);
+        session.pause();
+        session.onSentenceRange(id, 6);
+        assertEquals(2, recorder.lastBookmark().offset);
+        assertEquals("乙。", recorder.last().sentence);
+        session.resume();
+        assertEquals("乙。\n丙。", speech.texts.get(1));
+        String resumed = speech.lastId();
+        session.seekTo(0, recorder.last().neighborOffset(1));
+        session.onSentenceDone(resumed);
+        assertEquals("丙。", speech.texts.get(2));
+        session.onSentenceDone(speech.lastId());
+        assertEquals("丁。", speech.texts.get(3));
+        assertEquals(1, recorder.last().chapter);
+        assertEquals(0, recorder.lastBookmark().offset);
     }
 
     @Test public void startsInsideSentenceContinuesAcrossChaptersAndFinishes() {
@@ -122,6 +189,57 @@ public class ReadAloudSessionTest {
         assertTrue(recorder.lastBookmark().finished);
         assertEquals(1, recorder.lastBookmark().chapter);
         assertEquals("下一章。".length(), recorder.lastBookmark().offset);
+    }
+
+    @Test public void changingVoiceKeepsTheAudibleBoundaryInBothDirections() {
+        FakeSpeech speech = new FakeSpeech();
+        FakeSource source = new FakeSource();
+        Recorder recorder = new Recorder();
+        String text = new String(new char[160]).replace('\0', '山');
+        source.chapters.put(0, text);
+        ReadAloudSession session = new ReadAloudSession(speech, source, recorder, ReadingVoice.local(8), 1f);
+        session.start("book", "书", Arrays.asList("一"), 0, 0);
+        session.onSentenceDone(speech.lastId());
+        assertEquals(42, recorder.last().offset);
+        session.pause();
+        session.setPausedVoice(ReadingVoice.local(0));
+        assertEquals(42, recorder.last().offset);
+        assertEquals(114, recorder.last().neighborOffset(1));
+        session.seekTo(0, recorder.last().neighborOffset(-1));
+        assertEquals(0, recorder.last().offset);
+        assertEquals(42, recorder.last().neighborOffset(1));
+        session.resume();
+        assertEquals(text.substring(0, 42), speech.texts.get(2));
+        session.onSentenceDone(speech.lastId());
+        assertEquals(42, recorder.lastBookmark().offset);
+        session.seekTo(0, recorder.last().neighborOffset(1));
+        assertEquals(114, recorder.last().offset);
+        session.seekTo(0, recorder.last().neighborOffset(-1));
+        assertEquals(42, recorder.last().offset);
+        session.pause();
+        session.setPausedVoice(ReadingVoice.SYSTEM);
+        session.resume();
+        assertEquals(42, recorder.lastBookmark().offset);
+        assertEquals(text.substring(42), recorder.last().sentence);
+    }
+
+    @Test public void oldBookmarksAreExactAndPageOffsetsStillSelectTheContainingSentence() {
+        FakeSpeech speech = new FakeSpeech();
+        FakeSource source = new FakeSource();
+        Recorder recorder = new Recorder();
+        source.chapters.put(0, new String(new char[90]).replace('\0', '风'));
+        source.chapters.put(1, "下一章。");
+        ReadAloudSession session = session(speech, source, recorder, 1f);
+        session.start("book", "书", Arrays.asList("一", "二"), 0, 36, true);
+        assertEquals(36, recorder.lastBookmark().offset);
+        assertEquals(54, recorder.last().sentence.length());
+        session.seekTo(0, 50);
+        assertEquals(36, recorder.last().offset);
+        session.onSentenceDone(speech.lastId());
+        assertEquals("下一章。", recorder.last().sentence);
+        session.start("book", "书", Arrays.asList("一", "二"), 0, 36);
+        assertEquals(0, recorder.lastBookmark().offset);
+        assertEquals(90, recorder.last().sentence.length());
     }
 
     @Test public void pauseReplaysUnfinishedSentenceAndRejectsStaleCallbacks() {

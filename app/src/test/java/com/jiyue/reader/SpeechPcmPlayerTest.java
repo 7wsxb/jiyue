@@ -18,7 +18,7 @@ public class SpeechPcmPlayerTest {
     private static final class FakeOutput implements SpeechPcmPlayer.Output {
         final List<Short> queue = new ArrayList<>();
         int head, starts, closes;
-        boolean discarded, fail, full;
+        boolean discarded, fail, full, burst;
 
         @Override public int bufferFrames() { return 4; }
 
@@ -37,7 +37,9 @@ public class SpeechPcmPlayerTest {
         @Override public void setSpeed(float factor) { fail("unexpected playback speed change"); }
 
         @Override public long played() {
-            if (starts > 0 && queue.size() >= bufferFrames() && head < queue.size()) head++;
+            if (starts > 0 && queue.size() >= bufferFrames() && head < queue.size()) {
+                head = burst ? queue.size() : head + 1;
+            }
             return head;
         }
 
@@ -80,6 +82,18 @@ public class SpeechPcmPlayerTest {
         assertTrue(output.queue.size() >= output.bufferFrames());
         assertEquals(1, output.head);
         for (int i = 1; i < output.queue.size(); i++) assertEquals(0, (int) output.queue.get(i));
+        assertFalse(output.discarded);
+    }
+
+    @Test public void progressFollowsStartAndExcludesPaddingEvenIfTheHeadDrainsIt() throws Exception {
+        FakeOutput output = new FakeOutput();
+        output.burst = true;
+        List<String> events = new ArrayList<>();
+        new SpeechPcmPlayer(rate -> output).play(blocks(new short[] {1, 2, 3}), 16000,
+                () -> events.add("start"), () -> false, () -> 1,
+                played -> events.add("played " + played));
+        assertTrue(output.head > 3);
+        assertEquals(Arrays.asList("start", "played 3"), events);
         assertFalse(output.discarded);
     }
 

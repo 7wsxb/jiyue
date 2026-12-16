@@ -166,7 +166,7 @@ class JiyueTest(unittest.TestCase):
 
     def test_x40_text_and_ranges(self):
         text = "重庆银行的行长说，2026年12月15日，价格是12.50元。"
-        text += "他关上窗，转身离开了房间" * 5 + "。"
+        text += "他关上窗，转身离开了房间" * 7 + "。"
         pcm, ranges = self.render(50001, text)
         self.assertGreater(len(pcm), 16000)
         self.assertEqual(ranges[0][1], 0)
@@ -174,6 +174,39 @@ class JiyueTest(unittest.TestCase):
         self.assertEqual(ranges, sorted(ranges))
         self.assertGreaterEqual(len(set(ranges)), 3)
         self.assertFalse(self.render(50001, "……", status=-2)[1])
+
+    def test_voice_windows_and_batched_sentence_offsets(self):
+        for voice, limit in ((50001, 72), (10001, 60), (100001, 42)):
+            with self.subTest(voice=voice):
+                sentence = ("微风吹过村庄旁的田野" * 8)[:limit]
+                text = sentence + "\n🌙天亮了。\n雨停了"
+                _, ranges = self.render(voice, text)
+                self.assertEqual(list(dict.fromkeys(ranges)), [
+                    (16000, 0, limit), (16000, limit + 1, limit + 7),
+                    (16000, limit + 8, limit + 11)])
+
+    def test_clause_and_word_boundaries(self):
+        prefix = "微风吹过村庄旁的田野" * 6
+        tail = "他慢慢向山坡上的那座房子走过去。"
+        for first, rest in ((prefix + "；", tail),
+                            (prefix + "他说还要再付", "￥1,234.50元" + tail),
+                            (prefix + "他念了一遍", "beautiful" + tail)):
+            with self.subTest(rest=rest):
+                _, ranges = self.render(50001, first + rest)
+                self.assertEqual(list(dict.fromkeys(ranges)), [
+                    (16000, 0, len(first)), (16000, len(first), len(first + rest))])
+
+    def test_short_tail_and_normalization_overflow(self):
+        text = ("微风吹过村庄旁的田野" * 8)[:74]
+        _, ranges = self.render(50001, text)
+        self.assertEqual(len(set(ranges)), 2)
+        self.assertGreaterEqual(len(text) - ranges[-1][1], 8)
+        # Three amounts fit the text window but expand past Tencent's token budget.
+        amount = "123456789012元"
+        _, ranges = self.render(100001, amount * 3)
+        self.assertGreater(len(set(ranges)), 1)
+        self.assertEqual(ranges[-1][2], len(amount) * 3)
+        self.assertTrue(all(end % len(amount) == 0 for _, _, end in ranges))
 
     def test_novel_decorations_preserve_source_ranges(self):
         text = "\ufeff★第一章★🌙她说，Ｈｅｌｌｏ！他回答，好。"

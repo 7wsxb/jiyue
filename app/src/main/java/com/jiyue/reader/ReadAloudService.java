@@ -55,6 +55,7 @@ public final class ReadAloudService extends Service {
     static final String EXTRA_BOOK_TITLE = "com.jiyue.reader.extra.READ_ALOUD_BOOK_TITLE";
     static final String EXTRA_CHAPTER = "com.jiyue.reader.extra.READ_ALOUD_CHAPTER";
     static final String EXTRA_OFFSET = "com.jiyue.reader.extra.READ_ALOUD_OFFSET";
+    static final String EXTRA_FROM_BOOKMARK = "com.jiyue.reader.extra.READ_ALOUD_FROM_BOOKMARK";
     static final String EXTRA_CHAPTER_TITLE = "com.jiyue.reader.extra.READ_ALOUD_CHAPTER_TITLE";
     static final String EXTRA_CHAPTER_COUNT = "com.jiyue.reader.extra.READ_ALOUD_CHAPTER_COUNT";
     static final String EXTRA_OPEN_LISTEN_BOOK = "com.jiyue.reader.extra.OPEN_LISTEN_BOOK";
@@ -91,6 +92,7 @@ public final class ReadAloudService extends Service {
     private Book book;
     private List<String> chapterTitles = Collections.emptyList();
     private Request pendingRequest;
+    private boolean atSentenceStart;
     private boolean bookLoading;
     private String bookError;
     private Future<?> bookTask;
@@ -185,6 +187,9 @@ public final class ReadAloudService extends Service {
         sessionListener = new ReadAloudSession.Listener() {
             @Override public void onState(ReadAloudState next) {
                 if (destroyed || session == null) return;
+                // Keep a known sentence boundary through voice changes and async reloads.
+                if (!next.sentence.isEmpty()) atSentenceStart = true;
+                else if (state.chapter != next.chapter || state.offset != next.offset) atSentenceStart = false;
                 applyState(next);
             }
 
@@ -203,7 +208,10 @@ public final class ReadAloudService extends Service {
         String action = intent.getAction();
         if (ACTION_START.equals(action)) {
             Request request = Request.from(intent);
-            if (request != null) startRequest(request);
+            if (request != null) {
+                atSentenceStart = intent.getBooleanExtra(EXTRA_FROM_BOOKMARK, false);
+                startRequest(request);
+            }
         } else if (ACTION_PAUSE.equals(action)) {
             pauseListening();
         } else if (ACTION_RESUME.equals(action)) {
@@ -361,6 +369,7 @@ public final class ReadAloudService extends Service {
         stopPreview();
         if (selectedVoice.builtIn() != voice.builtIn()) shutdownTts();
         selectedVoice = voice;
+        if (session != null) session.setPausedVoice(voice);
         if (state.phase == ReadAloudState.Phase.PLAYING
                 || state.phase == ReadAloudState.Phase.PREPARING
                 || state.phase == ReadAloudState.Phase.ERROR) {
@@ -703,11 +712,12 @@ public final class ReadAloudService extends Service {
             return;
         }
         ReadAloudSession created = new ReadAloudSession(new SessionSpeech(),
-                new BookChapters(book), sessionListener, selectedVoice.segmentLength(), speed);
+                new BookChapters(book), sessionListener, selectedVoice, speed);
         session = created;
         Request request = pendingRequest;
         pendingRequest = null;
-        created.start(request.bookId, book.title, chapterTitles, request.chapter, request.offset);
+        created.start(request.bookId, book.title, chapterTitles, request.chapter, request.offset,
+                atSentenceStart);
     }
 
     private void stopIfRemoved(Collection<String> ids) {
@@ -1086,6 +1096,9 @@ public final class ReadAloudService extends Service {
                             if (utteranceId.equals(activeUtteranceId) && session != null) {
                                 session.fail("内置语音朗读失败，请重试或切换到系统语音。", false);
                             }
+                        },
+                        begin -> {
+                            if (session != null) session.onSentenceRange(utteranceId, begin);
                         });
                 armTimeout(utteranceId, 90000L);
                 return true;

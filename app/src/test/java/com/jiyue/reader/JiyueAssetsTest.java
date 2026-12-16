@@ -60,6 +60,32 @@ public final class JiyueAssetsTest {
         }
     }
 
+    @Test public void nativeBatchReportsEachSentenceInTheSubmittedUtf16Text() throws Exception {
+        JiyueSpeech.NativeModel model = new JiyueSpeech.NativeModel(
+                RuntimeEnvironment.getApplication().getAssets());
+        String chapter = "　他说：“好！”  🌙天色暗了……\r\n　价钱是12.50元。";
+        try {
+            for (int sid : new int[] {0, 3, 8}) {
+                ReadingVoice voice = ReadingVoice.local(sid);
+                SpeechSegmenter.Batch batch = new SpeechSegmenter.Batch(chapter,
+                        SpeechSegmenter.firstAtOrAfter(chapter, 0, voice.segmentLength()), voice);
+                assertEquals("他说：“好！”\n🌙天色暗了……\n价钱是12.50元。", batch.text);
+                Set<Integer> starts = new HashSet<>();
+                assertTrue(model.generate(batch.text, sid, 1f, (pcm, begin, end) -> {
+                    assertTrue(begin >= 0 && begin < end && end <= batch.text.length());
+                    assertFalse(batch.text.substring(begin, end).contains("\n"));
+                    starts.add(begin);
+                    return true;
+                }));
+                for (SpeechSegmenter.Segment segment : batch.sentences) {
+                    assertTrue(voice.label() + " " + segment.text, starts.contains(batch.text.indexOf(segment.text)));
+                }
+            }
+        } finally {
+            model.release();
+        }
+    }
+
     @Test public void assetMappingAndNativeRenderingAcrossAllTenVoices() throws Exception {
         JiyueSpeech.NativeModel model = new JiyueSpeech.NativeModel(
                 RuntimeEnvironment.getApplication().getAssets());

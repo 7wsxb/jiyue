@@ -136,7 +136,8 @@ public class ReaderFlowTest {
     }
 
     private ReadAloudState playing(String text, int at) {
-        SpeechSegmenter.Segment segment = SpeechSegmenter.firstAtOrAfter(text, at, JiyueSpeech.MAX_LENGTH);
+        SpeechSegmenter.Segment segment = SpeechSegmenter.firstAtOrAfter(text, at,
+                ReadAloudPreferences.selectedVoice(activity).segmentLength());
         return new ReadAloudState(ReadAloudState.Phase.PLAYING, id, "山间", "第1章 山间",
                 segment.text, "", 0, 3, segment.start, 1, false, text.length(), text);
     }

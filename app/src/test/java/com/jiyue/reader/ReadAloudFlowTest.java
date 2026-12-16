@@ -108,6 +108,18 @@ public class ReadAloudFlowTest {
         assertNotNull(label("继续听"));
     }
 
+    @Test public void continuingSendsTheSavedSentenceBoundary() {
+        library.saveListenBookmark(book.id, 1, 5, false);
+        tapPage();
+        click("听书");
+        Shadows.shadowOf(activity).clearStartedServices();
+        click("继续听");
+        Intent request = Shadows.shadowOf(activity).getNextStartedService();
+        assertNotNull(request);
+        assertTrue(request.getBooleanExtra(ReadAloudService.EXTRA_FROM_BOOKMARK, false));
+        assertEquals(5, request.getIntExtra(ReadAloudService.EXTRA_OFFSET, -1));
+    }
+
     @Test public void listenPanelSurvivesConfigurationChange() throws Exception {
         tapPage();
         click("听书");
@@ -166,6 +178,7 @@ public class ReadAloudFlowTest {
         assertEquals(ReadAloudService.ACTION_START, request.getAction());
         assertEquals(1, request.getIntExtra(ReadAloudService.EXTRA_CHAPTER, -1));
         assertEquals(reader().visiblePosition().offset, request.getIntExtra(ReadAloudService.EXTRA_OFFSET, -1));
+        assertFalse(request.getBooleanExtra(ReadAloudService.EXTRA_FROM_BOOKMARK, true));
         state(ReadAloudState.Phase.ERROR, book.id, 1);
         assertNotNull(label("重试"));
         assertNull(player());

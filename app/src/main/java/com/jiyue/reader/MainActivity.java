@@ -102,7 +102,7 @@ public final class MainActivity extends Activity {
             if (listenState.isFor(current.id) && listenState.isActive()) {
                 if (readAloud != null && readAloud.seekTo(current.id, target, offset)) return;
             }
-            startReadAloud(current.id, target, offset);
+            startReadAloud(current.id, target, offset, false);
         }
         @Override public void shelf() {
             addOrVisitShelf();
@@ -875,7 +875,7 @@ public final class MainActivity extends Activity {
             return;
         }
         clock.removeCallbacks(autoPage);
-        startReadAloud(current.id, visible.chapter, visible.offset);
+        startReadAloud(current.id, visible.chapter, visible.offset, false);
     }
 
     private void continueListenBookmark() {
@@ -887,10 +887,10 @@ public final class MainActivity extends Activity {
             return;
         }
         clock.removeCallbacks(autoPage);
-        startReadAloud(current.id, bookmark.chapter, bookmark.offset);
+        startReadAloud(current.id, bookmark.chapter, bookmark.offset, true);
     }
 
-    private void startReadAloud(String bookId, int chapterIndex, int offset) {
+    private void startReadAloud(String bookId, int chapterIndex, int offset, boolean fromBookmark) {
         if (current == null) return;
         String chapterTitle = chapterIndex >= 0 && chapterIndex < current.chapterCount()
                 ? current.chapterTitle(chapterIndex) : "";
@@ -900,6 +900,7 @@ public final class MainActivity extends Activity {
                 .putExtra(ReadAloudService.EXTRA_BOOK_TITLE, current.title)
                 .putExtra(ReadAloudService.EXTRA_CHAPTER, chapterIndex)
                 .putExtra(ReadAloudService.EXTRA_OFFSET, offset)
+                .putExtra(ReadAloudService.EXTRA_FROM_BOOKMARK, fromBookmark)
                 .putExtra(ReadAloudService.EXTRA_CHAPTER_COUNT, current.chapterCount())
                 .putExtra(ReadAloudService.EXTRA_CHAPTER_TITLE, chapterTitle);
         try {

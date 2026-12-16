@@ -8,16 +8,17 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 
 /** Service-thread controls. One native producer and one AudioTrack consumer. */
 final class JiyueSpeech implements AutoCloseable {
-    static final int MAX_LENGTH = 36;
     private static final int RATE = 16000;
     // Serialize native model ownership even across rapid service restarts.
     private static final ThreadPoolExecutor SYNTHESIS = new ThreadPoolExecutor(
@@ -46,6 +47,16 @@ final class JiyueSpeech implements AutoCloseable {
         this.player = player;
     }
 
+    private static final class Range {
+        final long firstFrame;
+        final int startUtf16;
+
+        Range(long firstFrame, int startUtf16) {
+            this.firstFrame = firstFrame;
+            this.startUtf16 = startUtf16;
+        }
+    }
+
     private final class Job implements Runnable {
         final String text;
         final int sid;
@@ -54,6 +65,9 @@ final class JiyueSpeech implements AutoCloseable {
         // Backpressure bounds both the current audio and the lookahead. Each
         // native block holds at most 48 * 320 mono samples.
         final ArrayBlockingQueue<short[]> blocks = new ArrayBlockingQueue<>(12);
+        final ConcurrentLinkedQueue<Range> ranges = new ConcurrentLinkedQueue<>();
+        private long generatedFrames;
+        private int lastStart = -1;
         volatile boolean cancelled;
 
         Job(String text, int sid, float speed) {
@@ -74,13 +88,34 @@ final class JiyueSpeech implements AutoCloseable {
                 if (text.codePoints().noneMatch(Character::isLetterOrDigit)) {
                     success = enqueue(new short[RATE / 8]);
                 } else {
-                    success = model.generate(text, sid, speed,
-                            (pcm, begin, end) -> pcm.length > 0 && enqueue(pcm));
+                    success = model.generate(text, sid, speed, this::onPcm);
                 }
             } catch (IOException | RuntimeException | LinkageError ignored) {
                 // A failed lookahead surfaces only when selected for playback.
             } finally {
                 enqueue(success ? SpeechPcmPlayer.END : SpeechPcmPlayer.ERROR);
+            }
+        }
+
+        private boolean onPcm(short[] pcm, int begin, int end) {
+            if (cancelled || pcm.length == 0) return false;
+            // Publish the marker before the audio. Native synthesis may emit many blocks
+            // for one span, and a lookahead may have run before this job was selected.
+            if (begin != lastStart) {
+                ranges.add(new Range(generatedFrames, begin));
+                lastStart = begin;
+            }
+            generatedFrames += pcm.length;
+            return enqueue(pcm);
+        }
+
+        private void reportRanges(long played, IntConsumer listener) {
+            Range range;
+            // The head counts completed frames. At equality the new span is still queued.
+            while ((range = ranges.peek()) != null && range.firstFrame < played) {
+                ranges.remove();
+                int start = range.startUtf16;
+                post(() -> listener.accept(start));
             }
         }
 
@@ -130,6 +165,11 @@ final class JiyueSpeech implements AutoCloseable {
 
     void speak(String text, int sid, float speed, Runnable onStart, Runnable onDone,
                Runnable onSpeedRejected, Runnable onError) {
+        speak(text, sid, speed, onStart, onDone, onSpeedRejected, onError, ignored -> {});
+    }
+
+    void speak(String text, int sid, float speed, Runnable onStart, Runnable onDone,
+               Runnable onSpeedRejected, Runnable onError, IntConsumer onRangeStart) {
         if (closed) throw new IllegalStateException("Speech is closed");
         if (active != null) active.cancel();
         prepareNext(text, sid, speed);
@@ -139,7 +179,7 @@ final class JiyueSpeech implements AutoCloseable {
         playback.execute(() -> {
             try {
                 player.play(job.blocks, RATE, () -> job.post(onStart), () -> job.cancelled,
-                        () -> job.playbackFactor);
+                        () -> job.playbackFactor, played -> job.reportRanges(played, onRangeStart));
                 if (!job.cancelled) job.post(onDone);
             } catch (SpeechPcmPlayer.SpeedRejected unsupported) {
                 job.cancel();

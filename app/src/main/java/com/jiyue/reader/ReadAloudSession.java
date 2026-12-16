@@ -1,5 +1,6 @@
 package com.jiyue.reader;
 
+import java.nio.CharBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -38,7 +39,7 @@ final class ReadAloudSession {
     private final Speech speech;
     private final ChapterSource source;
     private final Listener listener;
-    private final int maxLength;
+    private ReadingVoice voice;
     private String bookId = "", bookTitle = "";
     private List<String> titles = Collections.emptyList();
     private ReadAloudState.Phase phase = ReadAloudState.Phase.IDLE;
@@ -47,23 +48,32 @@ final class ReadAloudSession {
     private String chapterTitle = "", sentence = "", message = "";
     private boolean voiceMissing;
     private String text = "";
-    private SpeechSegmenter.Segment nextSegment;
+    // A bookmark can fall inside a longer voice's window. Keep it as a boundary
+    // in both directions so stepping back and forward returns to the same place.
+    private int anchor;
+    private SpeechSegmenter.Batch batch, nextBatch;
+    private int sentenceIndex;
     private int generation;
     private String utteranceId;
     private int submittedFrom, rangeStart;
     private int speechCounter;
     private final int instanceId = INSTANCES.incrementAndGet();
 
-    ReadAloudSession(Speech speech, ChapterSource source, Listener listener, int maxLength,
+    ReadAloudSession(Speech speech, ChapterSource source, Listener listener, ReadingVoice voice,
                      float speed) {
         this.speech = speech;
         this.source = source;
         this.listener = listener;
-        this.maxLength = Math.max(4, maxLength);
+        this.voice = voice;
         this.speed = speed;
     }
 
     void start(String bookId, String bookTitle, List<String> titles, int chapter, int offset) {
+        start(bookId, bookTitle, titles, chapter, offset, false);
+    }
+
+    void start(String bookId, String bookTitle, List<String> titles, int chapter, int offset,
+               boolean fromBookmark) {
         this.bookId = bookId == null ? "" : bookId;
         this.bookTitle = bookTitle == null ? "" : bookTitle;
         this.titles = titles == null ? Collections.emptyList() : new ArrayList<>(titles);
@@ -74,11 +84,27 @@ final class ReadAloudSession {
         }
         this.chapter = Math.max(0, Math.min(chapter, chapterCount - 1));
         this.offset = Math.max(0, offset);
+        anchor = fromBookmark ? this.offset : 0;
         this.chapterTitle = this.titles.get(this.chapter);
         this.sentence = "";
         this.message = "";
         this.voiceMissing = false;
         loadChapter(this.chapter, this.offset);
+    }
+
+    void setPausedVoice(ReadingVoice voice) {
+        if (phase != ReadAloudState.Phase.PAUSED) return;
+        int oldLength = this.voice.segmentLength();
+        this.voice = voice;
+        if (oldLength != voice.segmentLength() && !sentence.isEmpty()) {
+            anchor = offset;
+            SpeechSegmenter.Segment selected = segmentAt(offset);
+            if (selected != null) {
+                offset = selected.start;
+                sentence = selected.text;
+                publish();
+            }
+        }
     }
 
     void setSpeed(float value) {
@@ -93,10 +119,28 @@ final class ReadAloudSession {
 
     void onSentenceRange(String id, int start) {
         if (id == null || !id.equals(utteranceId) || start < 0
-                || start >= sentence.length() - submittedFrom) return;
-        // A system TTS range is relative to the last submitted suffix.
+                || start >= batch.text.length() - submittedFrom) return;
         int position = submittedFrom + start;
-        if (!Character.isLowSurrogate(sentence.charAt(position))) rangeStart = Math.max(rangeStart, position);
+        if (!voice.builtIn()) {
+            // System ranges are relative to the last submitted suffix.
+            if (!Character.isLowSurrogate(sentence.charAt(position))) rangeStart = Math.max(rangeStart, position);
+            return;
+        }
+
+        // Native marks are delivered by the playback head. More than one native
+        // span may belong to one sentence after number/phoneme expansion.
+        int previous = sentenceIndex;
+        while (sentenceIndex + 1 < batch.sentences.size()
+                && position >= rangeStart + sentence.length() + 1) {
+            rangeStart += sentence.length() + 1; // single newline in the synthesis copy
+            SpeechSegmenter.Segment current = batch.sentences.get(++sentenceIndex);
+            offset = current.start;
+            sentence = current.text;
+        }
+        if (previous != sentenceIndex) {
+            commitBookmark(chapter, offset, false);
+            publish();
+        }
     }
 
     void restartUtterance(String id) {
@@ -155,7 +199,7 @@ final class ReadAloudSession {
         message = "";
         voiceMissing = false;
         text = "";
-        nextSegment = null;
+        batch = nextBatch = null;
         phase = ReadAloudState.Phase.IDLE;
         publish();
     }
@@ -192,8 +236,8 @@ final class ReadAloudSession {
         if (id == null || !id.equals(utteranceId)) return;
         if (phase != ReadAloudState.Phase.PLAYING && phase != ReadAloudState.Phase.PREPARING) return;
         utteranceId = null;
-        if (nextSegment != null) {
-            speakCurrent(nextSegment);
+        if (nextBatch != null) {
+            speakCurrent(nextBatch);
         } else {
             nextAfterChapter(chapter, text.length());
         }
@@ -218,7 +262,7 @@ final class ReadAloudSession {
             // Reuse the already loaded chapter. A drag to 100% selects its last sentence.
             int at = Math.min(targetOffset, text.length() - 1);
             while (at > 0 && SpeechSegmenter.isWhitespace(text.charAt(at))) at--;
-            SpeechSegmenter.Segment selected = SpeechSegmenter.firstAtOrAfter(text, at, maxLength);
+            SpeechSegmenter.Segment selected = segmentAt(at);
             if (selected == null) return;
             ++generation;
             utteranceId = null;
@@ -229,7 +273,7 @@ final class ReadAloudSession {
                 commitBookmark(chapter, offset, false);
                 publish();
             } else {
-                speakCurrent(selected);
+                speakCurrent(batchAt(selected));
             }
             return;
         }
@@ -244,7 +288,8 @@ final class ReadAloudSession {
             sentence = "";
             message = "";
             text = "";
-            nextSegment = null;
+            anchor = 0;
+            batch = nextBatch = null;
             commitBookmark(chapter, offset, false);
             publish();
         } else if (phase == ReadAloudState.Phase.PLAYING || phase == ReadAloudState.Phase.PREPARING
@@ -260,6 +305,7 @@ final class ReadAloudSession {
         source.cancel();
         utteranceId = null;
         speech.stop();
+        if (chapter != target) anchor = 0;
         chapter = target;
         chapterTitle = titles.get(target);
         offset = Math.max(0, targetOffset);
@@ -267,7 +313,7 @@ final class ReadAloudSession {
         message = "";
         voiceMissing = false;
         text = "";
-        nextSegment = null;
+        batch = nextBatch = null;
         phase = ReadAloudState.Phase.PREPARING;
         publish();
         source.load(target, new ChapterSource.LoadCallback() {
@@ -285,13 +331,30 @@ final class ReadAloudSession {
 
     private void onChapterLoaded(int loadedChapter, int targetOffset, String content, int token) {
         if (token != generation) return;
-        SpeechSegmenter.Segment first = SpeechSegmenter.firstAtOrAfter(content, targetOffset, maxLength);
+        text = content;
+        if (anchor >= text.length()) anchor = 0;
+        if (anchor > 0 && Character.isLowSurrogate(text.charAt(anchor))
+                && Character.isHighSurrogate(text.charAt(anchor - 1))) anchor--;
+        SpeechSegmenter.Segment first = segmentAt(targetOffset);
         if (first == null) {
             nextAfterChapter(loadedChapter, content.length());
             return;
         }
-        text = content;
-        speakCurrent(first);
+        speakCurrent(batchAt(first));
+    }
+
+    // Limit scans before a restored bookmark without copying the chapter prefix.
+    private CharSequence chapterPart(int at) {
+        return at < anchor ? CharBuffer.wrap(text, 0, anchor) : text;
+    }
+
+    private SpeechSegmenter.Segment segmentAt(int at) {
+        int start = at < anchor ? 0 : anchor;
+        return SpeechSegmenter.firstAtOrAfter(chapterPart(at), start, at, voice.segmentLength());
+    }
+
+    private SpeechSegmenter.Batch batchAt(SpeechSegmenter.Segment first) {
+        return new SpeechSegmenter.Batch(chapterPart(first.start), first, voice);
     }
 
     private void onChapterFailed(int failedChapter, String reason) {
@@ -328,7 +391,7 @@ final class ReadAloudSession {
         offset = Math.max(0, contentLength);
         sentence = "";
         text = "";
-        nextSegment = null;
+        batch = nextBatch = null;
         message = "";
         voiceMissing = false;
         phase = ReadAloudState.Phase.FINISHED;
@@ -336,8 +399,13 @@ final class ReadAloudSession {
         publish();
     }
 
-    private void speakCurrent(SpeechSegmenter.Segment segment) {
-        nextSegment = SpeechSegmenter.next(text, segment.end, maxLength);
+    private void speakCurrent(SpeechSegmenter.Batch current) {
+        batch = current;
+        SpeechSegmenter.Segment next = current.next;
+        if (next == null && current.sentences.get(0).start < anchor) next = segmentAt(anchor);
+        nextBatch = next == null ? null : batchAt(next);
+        sentenceIndex = 0;
+        SpeechSegmenter.Segment segment = current.sentences.get(0);
         commitBookmark(chapter, segment.start, false);
         offset = segment.start;
         sentence = segment.text;
@@ -355,11 +423,11 @@ final class ReadAloudSession {
         publish();
         if (!id.equals(utteranceId)) return;
         speech.setSpeed(speed);
-        if (!speech.speak(sentence.substring(submittedFrom), id) && id.equals(utteranceId)) {
+        if (!speech.speak(batch.text.substring(submittedFrom), id) && id.equals(utteranceId)) {
             utteranceId = null;
             failInternal("语音引擎未能开始朗读，请重试。", false);
-        } else if (id.equals(utteranceId) && nextSegment != null) {
-            speech.prepareNext(nextSegment.text);
+        } else if (id.equals(utteranceId) && nextBatch != null) {
+            speech.prepareNext(nextBatch.text);
         }
     }
 

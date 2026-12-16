@@ -92,7 +92,7 @@ public class ReaderHighlightTest {
     @Test public void longSplitAndSurrogatePairUseOriginalUtf16Positions() {
         String text = "　🌙山风吹过山坡。\r\n　🌙山风吹过山坡。";
         int second = text.lastIndexOf('　');
-        SpeechSegmenter.Segment segment = SpeechSegmenter.firstAtOrAfter(text, second, 5);
+        SpeechSegmenter.Segment segment = SpeechSegmenter.firstAtOrAfter(text, second, 4);
         ReadAloudState state = playing(text, segment.start, segment.text);
         assertEquals("🌙山风", state.sentence);
         assertEquals(second + 1, state.sentenceStart());

@@ -21,6 +21,7 @@ import static org.junit.Assert.*;
 
 /** Host tests use a deliberately slow PCM device and an explicitly pumped main queue. */
 public final class JiyueSpeechTest {
+    private static final String MULTI = "🌙风。山。水。";
     private final Queue<Runnable> main = new ConcurrentLinkedQueue<>();
     private final List<String> generated = new CopyOnWriteArrayList<>();
     private final List<String> events = new ArrayList<>();
@@ -35,7 +36,7 @@ public final class JiyueSpeechTest {
         final List<Short> samples = new CopyOnWriteArrayList<>();
         final List<Float> factors = new CopyOnWriteArrayList<>();
         volatile boolean started, closed, discarded;
-        volatile int head;
+        volatile int head, polls;
         int calls;
 
         @Override public int bufferFrames() { return 4; }
@@ -48,6 +49,7 @@ public final class JiyueSpeechTest {
         @Override public void start() { started = true; }
         @Override public void setSpeed(float factor) { factors.add(factor); }
         @Override public long played() {
+            polls++;
             if (manualHead) return head;
             return started && samples.size() >= bufferFrames() ? samples.size() : 0;
         }
@@ -63,6 +65,12 @@ public final class JiyueSpeechTest {
                     throws IOException {
                 generated.add(text + "/" + sid + "/" + speed);
                 if (text.equals("失败")) throw new IOException("unavailable");
+                if (text.equals(MULTI)) {
+                    return sink.onPcm(new short[] {1, 2}, 0, 4)
+                            && sink.onPcm(new short[] {3}, 0, 4)
+                            && sink.onPcm(new short[] {4, 5}, 4, 6)
+                            && sink.onPcm(new short[] {6}, 6, 8);
+                }
                 if (text.equals("满队列")) {
                     for (int i = 0; i < 100; ++i) {
                         if (i == 12) full.countDown();
@@ -170,6 +178,32 @@ public final class JiyueSpeechTest {
         assertTrue(outputs.get(1).factors.isEmpty());
     }
 
+    @Test public void prefetchedRangesWaitForTheirFirstPlayedFrameAndSurviveHeadJumps() throws Exception {
+        manualHead = true;
+        speech.prepareNext(MULTI, 0, 1);
+        await(() -> generated.size() == 1);
+        assertTrue(outputs.isEmpty());
+        speech.speak(MULTI, 0, 1, () -> events.add("start"), () -> events.add("done"),
+                () -> fail("speed"), () -> fail("synthesis"), at -> events.add("at " + at));
+        speech.prepareNext("后续", 0, 1);
+        await(() -> generated.size() == 2 && !outputs.isEmpty() && outputs.get(0).samples.size() >= 6);
+        Output device = outputs.get(0);
+        assertTrue(events.isEmpty());
+
+        device.head = 1;
+        await(() -> events.size() >= 2);
+        assertEquals(Arrays.asList("start", "at 0"), events);
+        device.head = 3;
+        int polls = device.polls;
+        await(() -> device.polls >= polls + 2);
+        // Both blocks of the first range have played. No frame of the second has played.
+        assertEquals(Arrays.asList("start", "at 0"), events);
+        device.head = 6;
+        await(() -> events.contains("done"));
+        assertEquals(Arrays.asList("start", "at 0", "at 4", "at 6", "done"), events);
+        assertEquals(Arrays.asList(MULTI + "/0/1.0", "后续/0/1.0"), generated);
+    }
+
     @Test public void lookaheadRequiresSameTextVoiceAndSpeed() throws Exception {
         speech.prepareNext("甲", 0, 1);
         await(() -> generated.size() == 1);
@@ -200,13 +234,14 @@ public final class JiyueSpeechTest {
 
     @Test public void stopDiscardsInFlightAudioAndAlreadyPostedCallbacks() throws Exception {
         manualHead = true;
-        speak("旧", 3, 1);
+        speech.speak("旧", 3, 1, () -> events.add("旧开始"), () -> events.add("旧完成"),
+                () -> fail("speed"), () -> fail("synthesis"), at -> events.add("旧位置" + at));
         await(() -> !outputs.isEmpty() && outputs.get(0).started);
         Output old = outputs.get(0);
         old.head = 1;
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (main.isEmpty() && System.nanoTime() < deadline) Thread.sleep(2);
-        assertFalse(main.isEmpty());
+        while (main.size() < 2 && System.nanoTime() < deadline) Thread.sleep(2);
+        assertEquals(2, main.size());
         speech.stop();
         manualHead = false;
         speak("新", 7, 1);

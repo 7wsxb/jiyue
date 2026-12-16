@@ -3,6 +3,7 @@ package com.jiyue.reader;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -16,6 +17,106 @@ public class SpeechSegmenterTest {
         List<SpeechSegmenter.Segment> segments = new ArrayList<>();
         SpeechSegmenter.scan(text, maxLength, segments::add);
         return segments;
+    }
+
+    @Test public void longerVoicesKeepTheWholeClauseAndProtectAmountsAndWords() {
+        String prefix = String.join("", Collections.nCopies(35, "山"));
+        String line = prefix + "石桥的另一头传来清脆的脚步声。";
+        for (int sid : new int[] {0, 3}) {
+            assertEquals(line, scan(line, ReadingVoice.local(sid).segmentLength()).get(0).text);
+        }
+        for (String token : new String[] {"12,345.67元", "2026年12月15日", "well-known", "1234567890"}) {
+            String text = prefix + token + "后面是一段很长的说明文字。";
+            List<SpeechSegmenter.Segment> parts = scan(text, 42);
+            assertEquals(prefix, parts.get(0).text);
+            assertTrue(parts.get(1).text.startsWith(token));
+            assertEquals(text, parts.get(0).text + parts.get(1).text);
+        }
+    }
+
+    @Test public void longNarrationKeepsEveryCharacterInOrderAcrossVoiceWindows() {
+        String sample = "云层逐渐散开的时候他终于看清远处那座藏在群山深处的陌生小镇和横跨山谷的石桥"
+                + "都沐浴在夕阳里，桥下的小河像一条闪亮的银丝带。";
+        for (int sid : new int[] {0, 3}) {
+            assertEquals(sample, scan(sample, ReadingVoice.local(sid).segmentLength()).get(0).text);
+        }
+        String text = String.join("", Collections.nCopies(5, sample.replace("，", "").replace("。", "")));
+        for (int sid : new int[] {0, 3, 8}) {
+            int limit = ReadingVoice.local(sid).segmentLength();
+            StringBuilder joined = new StringBuilder();
+            for (SpeechSegmenter.Segment part : scan(text, limit)) {
+                assertEquals(joined.length(), part.start);
+                assertTrue(part.text.length() >= 8 && part.text.length() <= limit);
+                joined.append(part.text);
+            }
+            assertEquals(text, joined.toString());
+        }
+    }
+
+    @Test public void longClauseAvoidsTinyPrefixAndStrandedClosingPunctuation() {
+        String prefix = "他说，“" + String.join("", Collections.nCopies(38, "云"));
+        String text = prefix + "。”";
+        List<SpeechSegmenter.Segment> pieces = scan(text, 42);
+        assertEquals(2, pieces.size());
+        assertTrue(pieces.get(0).text.length() > 20);
+        assertTrue(pieces.get(1).text.length() >= 8);
+        assertEquals(text, pieces.get(0).text + pieces.get(1).text);
+    }
+
+    @Test public void protectsNumericSuffixesAndPrefixesOnTheWindowEdge() {
+        for (String token : new String[] {"12.50元", "25%", "２５％", "2026年12月15日", "￥123.45", "-42"}) {
+            for (int cut = 1; cut < token.length(); cut++) {
+                String prefix = String.join("", Collections.nCopies(42 - cut, "山"));
+                String text = prefix + token + "这段文字还会继续读下去。";
+                List<SpeechSegmenter.Segment> parts = scan(text, 42);
+                assertEquals(token + " at " + cut, prefix, parts.get(0).text);
+                assertTrue(parts.get(1).text.startsWith(token));
+            }
+        }
+    }
+
+    @Test public void indentationAndFollowingSentencesDoNotDistortTheWindow() {
+        String prefix = String.join("", Collections.nCopies(41, "山"));
+        String chapter = "　　" + prefix + "。\r\n" + prefix + "尽头。后面还有一段很长的正文。";
+        List<SpeechSegmenter.Segment> parts = scan(chapter, 42);
+        assertEquals(0, parts.get(0).start);
+        assertEquals(prefix + "。", parts.get(0).text);
+        assertEquals(chapter.indexOf(prefix, 3), parts.get(1).start);
+        assertTrue(parts.get(2).text.length() >= 8);
+        assertEquals(prefix + "尽头。", parts.get(1).text + parts.get(2).text);
+        assertEquals(prefix + "尽", scan(prefix + "尽\n下一行。", 42).get(0).text);
+    }
+
+    @Test public void batchesPreserveOriginalRangesAndStopAtBlankLinesAndStandalonePauses() {
+        String text = "　甲。  乙！\r\n　丙？\r\n\r\n丁。……\n……\n戊。";
+        ReadingVoice voice = ReadingVoice.local(0);
+        SpeechSegmenter.Batch first = new SpeechSegmenter.Batch(text, first(text, voice), voice);
+        assertEquals("甲。\n乙！\n丙？", first.text);
+        assertEquals(3, first.sentences.size());
+        assertEquals(text.indexOf("  乙"), first.sentences.get(1).start);
+        assertEquals(text.indexOf("　丙"), first.sentences.get(2).start);
+        assertEquals("丁。……", first.next.text);
+        SpeechSegmenter.Batch second = new SpeechSegmenter.Batch(text, first.next, voice);
+        assertEquals("丁。……", second.text);
+        assertEquals("……", second.next.text);
+        SpeechSegmenter.Batch pause = new SpeechSegmenter.Batch(text, second.next, voice);
+        assertEquals("……", pause.text);
+        assertEquals("戊。", pause.next.text);
+    }
+
+    @Test public void thresholdAccumulatesWholeSentencesAndDoesNotTruncateTheLastOne() {
+        String two = "远山渐渐消失在雾气里。";
+        String text = two + two + "天亮了。";
+        ReadingVoice sogou = ReadingVoice.local(3);
+        SpeechSegmenter.Batch batch = new SpeechSegmenter.Batch(text, first(text, sogou), sogou);
+        assertEquals(two + "\n" + two, batch.text);
+        assertEquals("天亮了。", batch.next.text);
+        assertEquals(two, new SpeechSegmenter.Batch(text, first(text, ReadingVoice.SYSTEM),
+                ReadingVoice.SYSTEM).text);
+    }
+
+    private static SpeechSegmenter.Segment first(String text, ReadingVoice voice) {
+        return SpeechSegmenter.firstAtOrAfter(text, 0, voice.segmentLength());
     }
 
     @Test public void quotesAndRepeatedPunctuationStayWithTheSentence() {
@@ -112,7 +213,7 @@ public class SpeechSegmenterTest {
         CharSequence chapter = new CharSequence() {
             @Override public int length() { return 1_000_000; }
             @Override public char charAt(int index) {
-                assertTrue("lookahead exceeded two segments", index <= 72);
+                assertTrue("lookahead exceeded two segments and the short tail", index < 72 + 8);
                 return '书';
             }
             @Override public CharSequence subSequence(int start, int end) {

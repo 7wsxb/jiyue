@@ -197,37 +197,72 @@ static int tx_render(const TxModel *model, const int *ids, int n, float speed,
     return rc < 0 ? JY_MEMORY : rc;
 }
 
-/* Limit the recurrent working set. Prefer sentence endings, then clauses.
- * Offset accounting precedes number and date expansion. */
-static int span(const unsigned char *s, int *units) {
-    int bytes = 0, soft = 0, soft_units = 0;
-    *units = 0;
-    while (s[bytes] && *units < 42) {
-        const unsigned char *p = s + bytes;
-        int width = *p < 128 ? 1 : *p < 194 ? 0 : *p < 224 ? 2 : *p < 240 ? 3 : *p < 245 ? 4 : 0;
-        if (!width) return -1;
-        for (int i = 1; i < width; ++i) if ((p[i] & 192) != 128) return -1;
-        bytes += width;
-        *units += width == 4 ? 2 : 1;
-        int code = width == 3 ? ((p[0]&15)<<12) | ((p[1]&63)<<6) | (p[2]&63) : p[0];
-        /* If the limit would cut through a word or amount, remember its start. */
-        if (bytes > width && ((code >= 'A' && code <= 'Z') || (code >= 'a' && code <= 'z') ||
-            (code >= '0' && code <= '9')) && p[-1] >= 128) {
-            soft = bytes-width;
-            soft_units = *units-1;
-        }
-        if (code == 0x3002 || code == 0xff01 || code == 0xff1f || code == '!' ||
-            code == '?' || code == '\n') return bytes;
-        if (code == 0xff0c || code == 0xff1b || (code == ',' && !(p[1] >= '0' && p[1] <= '9')) || code == ' ') {
-            soft = bytes;
-            soft_units = *units;
-        }
+/* A Chinese character typically needs 2 X40 phones, 3 Sogou labels or 4
+ * Tencent tokens. The frontend checks the actual cost after normalization. */
+enum { XF_LIMIT = 72, SG_LIMIT = 60, TX_LIMIT = 42, MIN_TAIL = 8 };
+
+static int digit(int c) { return c >= '0' && c <= '9'; }
+static int letter(int c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+
+static int inside_word(int a, int b) {
+    if (a == 0xff0c || b == 0xff0c) return 0; /* A Chinese comma separates clauses. */
+    if (a >= 0xff01 && a <= 0xff5e) a -= 0xfee0;
+    if (b >= 0xff01 && b <= 0xff5e) b -= 0xfee0;
+    if ((letter(a) || digit(a)) && (letter(b) || digit(b))) return 1;
+    if (letter(a) && (b == '\'' || b == 0x2019 || b == '-')) return 1;
+    if (letter(b) && (a == '\'' || a == 0x2019 || a == '-')) return 1;
+    if (digit(a) && (b == '.' || b == ',' || b == '-' || b == '/' || b == '%' ||
+                     b == 0x5143 || b == 0x5e74 || b == 0x6708 || b == 0x65e5)) return 1;
+    return digit(b) && (a == '.' || a == ',' || a == '-' || a == '/' || a == '+' ||
+                        a == 0xffe5 || a == 0xa5 || a == 0x5e74 || a == 0x6708);
+}
+
+/* Keep a sentence intact when it fits. Look a few characters past the window
+ * so a hard cut doesn't strand a very short final phrase. Never look through
+ * a newline into the next logical sentence of a batched request. */
+static int span(const unsigned char *s, int limit, int *units) {
+    const unsigned char *p = s;
+    int total = 0;
+    while (*p && total < limit + MIN_TAIL) {
+        if (p != s && (*p == '\n' || *p == '\r')) break;
+        int c = sg_read_scalar(&p);
+        if (c < 0) return -1;
+        total += c > 0xffff ? 2 : 1;
+        if (c == 0x3002 || c == 0xff01 || c == 0xff1f || c == '!' ||
+            c == '?' || c == '\n' || c == '\r') break;
     }
-    if (*units >= 42 && s[bytes] && soft_units >= 12) {
-        *units = soft_units;
-        return soft;
+    if (total <= limit) {
+        *units = total;
+        return (int)(p - s);
     }
-    return bytes;
+
+    int budget = total - MIN_TAIL;
+    if (limit < 2 * MIN_TAIL || budget > limit) budget = limit;
+    int length = 0, prev = 0, safe = 0, safe_units = 0, clause = 0, clause_units = 0;
+    p = s;
+    for (;;) {
+        const unsigned char *next = p;
+        int c = sg_read_scalar(&next);
+        if (c <= 0) return -1;
+        if (!inside_word(prev, c)) {
+            safe = (int)(p - s);
+            safe_units = length;
+            if (length >= 12 && (prev == 0xff0c || prev == 0xff1b || prev == 0xff1a ||
+                    prev == 0x3001 || prev == 0x2014 || prev == 0x3000 || prev == ',' ||
+                    prev == ';' || prev == ':' || prev == ' ' || prev == '\t')) {
+                clause = safe;
+                clause_units = length;
+            }
+        }
+        int width = c > 0xffff ? 2 : 1;
+        if (length + width > budget) break;
+        length += width;
+        prev = c;
+        p = next;
+    }
+    /* A single oversized identifier must still advance by complete scalars. */
+    *units = clause ? clause_units : safe ? safe_units : length;
+    return clause ? clause : safe ? safe : (int)(p - s);
 }
 
 /* Only rewrite the private copy. Keep the original UTF-16 positions, even
@@ -261,11 +296,13 @@ int jy_synthesize(const JyModel *m, const char *text, float speed, float volume,
                   JyPcm emit, void *ctx) {
     if (!m || !text || !*text || !emit || !(speed >= .5f && speed <= 2.f) ||
         !(volume >= 0 && volume <= 4)) return JY_INVALID;
+    int limit = m->tx ? TX_LIMIT : m->weights ? SG_LIMIT : XF_LIMIT;
     int offset = 0, spoken = 0;
     while (*text) {
-        int units, bytes = span((const unsigned char *)text, &units);
+        int units, bytes = span((const unsigned char *)text, limit, &units);
         if (bytes <= 0 || offset > INT32_MAX-units) return JY_TEXT;
-        char source[172], normalized[1024];
+        /* One UTF-16 unit takes at most three UTF-8 bytes. */
+        char source[3 * XF_LIMIT + 1], normalized[1024];
         int phones[SG_MAX_PHONES], tones[SG_MAX_PHONES], languages[SG_MAX_PHONES];
         int n;
         uint8_t *binary = NULL;
@@ -277,9 +314,11 @@ int jy_synthesize(const JyModel *m, const char *text, float speed, float volume,
             n = m->tx ? tx_tokens(normalized, phones, SG_MAX_PHONES)
               : m->weights ? sg_front(normalized, phones, tones, languages, SG_MAX_PHONES)
                            : xf_labels_utf8(normalized, &binary);
-            if (n != -2 || units <= 1) break;
-            do { --bytes; } while (bytes && (text[bytes] & 192) == 128);
-            units -= (unsigned char)text[bytes] >= 240 ? 2 : 1;
+            if (n != JY_TEXT || units <= 1) break;
+            /* Expanded numbers and spelled-out letters can fill the label
+             * budget early. Reuse the same boundary policy on a shorter span. */
+            bytes = span((const unsigned char *)text, units - 1, &units);
+            if (bytes <= 0) return JY_TEXT;
         }
         if (n < 0) return n == JY_MEMORY ? JY_MEMORY : JY_TEXT;
         if (n > 0 && m->tx) {

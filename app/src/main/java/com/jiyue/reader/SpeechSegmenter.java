@@ -1,7 +1,10 @@
 package com.jiyue.reader;
 
+import java.text.BreakIterator;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -11,6 +14,9 @@ import java.util.Set;
  */
 final class SpeechSegmenter {
     static final int DEFAULT_MAX_LENGTH = 160;
+    private static final int MIN_TAIL = 8;
+    private static final ThreadLocal<BreakIterator> WORDS =
+            ThreadLocal.withInitial(() -> BreakIterator.getWordInstance(Locale.CHINESE));
     private static final Set<String> ABBREVIATIONS = new HashSet<>(Arrays.asList(
             "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "no", "fig",
             "vol", "ch", "e.g", "i.e", "a.m", "p.m", "inc", "ltd", "co", "u.s", "u.k",
@@ -24,6 +30,51 @@ final class SpeechSegmenter {
             this.start = start;
             this.end = end;
             this.text = text;
+        }
+    }
+
+    /** One playback job, with the original chapter coordinates of each sentence intact. */
+    static final class Batch {
+        final List<Segment> sentences = new ArrayList<>();
+        final String text;
+        final Segment next;
+
+        Batch(CharSequence chapter, Segment first, ReadingVoice voice) {
+            StringBuilder spoken = new StringBuilder(first.text);
+            sentences.add(first);
+            Segment current = first;
+            int count = first.text.length();
+            while (true) {
+                Segment candidate = next(chapter, current.end, voice.segmentLength());
+                if (candidate == null || count >= voice.batchTarget()
+                        || hasBlankLine(chapter, current, candidate)
+                        || !hasSpeech(current) || !hasSpeech(candidate)) {
+                    next = candidate;
+                    break;
+                }
+                // Give native a definite boundary even after quotes, ellipses and
+                // English periods. Separators are never counted as chapter text.
+                spoken.append('\n').append(candidate.text);
+                count += candidate.text.length();
+                sentences.add(candidate);
+                current = candidate;
+            }
+            text = spoken.toString();
+        }
+
+        private static boolean hasSpeech(Segment segment) {
+            return segment.text.codePoints().anyMatch(Character::isLetterOrDigit);
+        }
+
+        private static boolean hasBlankLine(CharSequence chapter, Segment left, Segment right) {
+            int breaks = 0;
+            for (int i = left.end - 1; i < right.start; i++) {
+                char c = chapter.charAt(i);
+                if (c == '\n' || (c == '\r' && chapter.charAt(i + 1) != '\n')) {
+                    if (++breaks == 2) return true;
+                }
+            }
+            return false;
         }
     }
 
@@ -61,7 +112,11 @@ final class SpeechSegmenter {
     }
 
     static Segment firstAtOrAfter(CharSequence text, int offset, int maxLength) {
-        return find(text, 0, 0, Math.max(0, offset), maxLength);
+        return firstAtOrAfter(text, 0, offset, maxLength);
+    }
+
+    static Segment firstAtOrAfter(CharSequence text, int start, int offset, int maxLength) {
+        return find(text, 0, start, Math.max(start, offset), maxLength);
     }
 
     /** Continue at a known segment boundary without rescanning the chapter. */
@@ -82,12 +137,16 @@ final class SpeechSegmenter {
         int maximum = Math.max(4, maxLength);
         int n = text.length();
         while (start < n) {
-            int limit = Math.min(n, start + maximum);
-            int end = sentenceEnd(text, start, limit, n);
-            int split = end <= limit ? end : longSplit(text, start, limit);
+            // Keep indentation in the bookmark, but don't spend synthesis capacity on it.
+            int from = start;
+            while (from < n && isWhitespace(text.charAt(from))
+                    && text.charAt(from) != '\n' && text.charAt(from) != '\r') from++;
+            if (from == n) return null;
+            int limit = from + Math.min(n - from, maximum);
+            int end = sentenceEnd(text, from, limit, n);
+            int split = end <= limit ? end : longSplit(text, from, limit);
             if (split > minimum) {
-                int from = start, to = split;
-                while (from < to && isWhitespace(text.charAt(from))) from++;
+                int to = split;
                 while (to > from && isWhitespace(text.charAt(to - 1))) to--;
                 if (from < to) {
                     return new Segment(base + start, base + split,
@@ -106,7 +165,7 @@ final class SpeechSegmenter {
                 if (c == '\r' && i + 1 < n && text.charAt(i + 1) == '\n') return i + 2;
                 return i + 1;
             }
-            if (isTerminator(c)) {
+            if (isTerminator(c) && !(c == '．' && insideToken(text, i))) {
                 int end = i + 1;
                 while (end <= limit && end < n && (isTerminator(text.charAt(end)) || isClosing(text.charAt(end)))) {
                     end++;
@@ -148,25 +207,72 @@ final class SpeechSegmenter {
 
     private static int longSplit(CharSequence text, int start, int limit) {
         int n = text.length();
+        int window = limit - start;
         int end = limit;
-        for (int i = limit - 1; i > start; i--) {
-            if (isSplitPunctuation(text.charAt(i))) {
-                end = i + 1;
-                break;
+        // Look only as far as a short tail. The next sentence may be followed by
+        // thousands more characters, so chapter length is not a useful proxy.
+        if (window >= 2 * MIN_TAIL) {
+            int tail = 0;
+            while (tail < MIN_TAIL && limit + tail < n) {
+                int at = limit + tail;
+                char c = text.charAt(at);
+                if (c == '\r' || c == '\n') break;
+                tail++;
+                if ((isTerminator(c) && !(c == '．' && insideToken(text, at))) || isClosing(c)
+                        || (c == '.' && periodBoundary(text, start, at, n))) break;
+            }
+            if (tail > 0) end -= MIN_TAIL - tail;
+        }
+        // Prefer a clause break in the latter part of the window. An early
+        // "他说，" shouldn't become an isolated utterance ahead of a long quote.
+        int minimum = start + Math.min(15, window / 3);
+        int space = -1;
+        for (int i = end - 1; i > minimum; i--) {
+            char c = text.charAt(i);
+            if (isWhitespace(c)) {
+                if (space < 0) space = i + 1;
+            } else if (isSplitPunctuation(c) && !insideToken(text, i)) {
+                return i + 1;
             }
         }
-        if (end <= start) end = limit;
-        if (end < n && end > start && Character.isHighSurrogate(text.charAt(end - 1))
-                && Character.isLowSurrogate(text.charAt(end))) {
-            if (end - 1 > start) end--;
-            else end++;
+        if (space >= 0) return space;
+        // Ask the device's word breaker only at a forced Han-to-Han cut. Keep
+        // a small local context so a seek never sends the entire chapter to ICU.
+        if (window >= 2 * MIN_TAIL && end < n && Character.isIdeographic(text.charAt(end - 1))
+                && Character.isIdeographic(text.charAt(end))) {
+            int from = Math.max(start, end - 2 * MIN_TAIL);
+            int to = end + Math.min(n - end, MIN_TAIL);
+            BreakIterator words = WORDS.get();
+            words.setText(text.subSequence(from, to).toString());
+            int boundary = words.preceding(end - from + 1);
+            if (boundary > 0 && from + boundary >= end - MIN_TAIL) return from + boundary;
         }
-        if (end <= start) end = Math.min(n, start + 1);
-        if (end < n && end > start && Character.isHighSurrogate(text.charAt(end - 1))
-                && Character.isLowSurrogate(text.charAt(end))) {
-            end = Math.min(n, end + 1);
+        // An English word, amount or date may start immediately after a Han character.
+        if (end < n && (tokenChar(text.charAt(end)) || insideToken(text, end))) {
+            int before = end;
+            while (before > start && (tokenChar(text.charAt(before - 1))
+                    || insideToken(text, before - 1))) before--;
+            if (before > start) end = before;
         }
-        return Math.min(end, n);
+        if (end < n && Character.isHighSurrogate(text.charAt(end - 1))
+                && Character.isLowSurrogate(text.charAt(end))) end--;
+        return end;
+    }
+
+    private static boolean tokenChar(char c) {
+        return Character.isDigit(c) || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                || (c >= 'Ａ' && c <= 'Ｚ') || (c >= 'ａ' && c <= 'ｚ');
+    }
+
+    private static boolean insideToken(CharSequence text, int i) {
+        char c = text.charAt(i);
+        char prev = i > 0 ? text.charAt(i - 1) : 0;
+        if ("年月日号元%％".indexOf(c) >= 0 && Character.isDigit(prev)) return true;
+        if (i + 1 >= text.length()) return false;
+        char next = text.charAt(i + 1);
+        if ("￥¥$+-＋－".indexOf(c) >= 0 && Character.isDigit(next)) return true;
+        if (c == '-' || c == '\'' || c == '’') return tokenChar(prev) && tokenChar(next);
+        return ".,:/．：／".indexOf(c) >= 0 && Character.isDigit(prev) && Character.isDigit(next);
     }
 
     private static boolean isTerminator(char c) {

@@ -10,6 +10,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.DoubleSupplier;
+import java.util.function.LongConsumer;
 
 /** One worker owns the AudioTrack. The control thread can cancel without waiting on audio I/O. */
 final class SpeechPcmPlayer {
@@ -45,6 +46,12 @@ final class SpeechPcmPlayer {
 
     void play(BlockingQueue<short[]> blocks, int sampleRate, Runnable onStart,
               BooleanSupplier cancelled, DoubleSupplier playbackFactor) throws IOException, InterruptedException {
+        play(blocks, sampleRate, onStart, cancelled, playbackFactor, ignored -> {});
+    }
+
+    void play(BlockingQueue<short[]> blocks, int sampleRate, Runnable onStart,
+              BooleanSupplier cancelled, DoubleSupplier playbackFactor, LongConsumer onPlayed)
+            throws IOException, InterruptedException {
         check(cancelled);
         short[] first = blocks.take();
         check(cancelled);
@@ -52,7 +59,7 @@ final class SpeechPcmPlayer {
         Output output = factory.open(sampleRate);
         boolean complete = false;
         try {
-            stream(output, blocks, first, onStart, cancelled, playbackFactor);
+            stream(output, blocks, first, onStart, cancelled, playbackFactor, onPlayed);
             complete = !cancelled.getAsBoolean();
         } finally {
             output.close(!complete);
@@ -60,7 +67,8 @@ final class SpeechPcmPlayer {
     }
 
     private void stream(Output output, BlockingQueue<short[]> blocks, short[] block,
-                        Runnable onStart, BooleanSupplier cancelled, DoubleSupplier playbackFactor)
+                        Runnable onStart, BooleanSupplier cancelled, DoubleSupplier playbackFactor,
+                        LongConsumer onPlayed)
             throws IOException, InterruptedException {
         int capacity = output.bufferFrames();
         if (capacity <= 0) throw new IOException("音频缓冲区不可用");
@@ -77,6 +85,7 @@ final class SpeechPcmPlayer {
                     check(cancelled);
                 }
                 played = head;
+                onPlayed.accept(Math.min(played, sent));
                 lastProgress = System.nanoTime();
             }
             // Only the playback head confirms the final frame has actually been heard.
