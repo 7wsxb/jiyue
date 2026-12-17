@@ -110,8 +110,9 @@ final class ReadAloudState {
         return !bookId.isEmpty() && bookId.equals(book);
     }
 
-    boolean isActive() {
-        return !bookId.isEmpty() && (phase == Phase.PREPARING || phase == Phase.PLAYING
-                || phase == Phase.PAUSED);
-    }
+    boolean isPlayingOrPreparing() { return phase == Phase.PREPARING || phase == Phase.PLAYING; }
+
+    boolean isTerminal() { return phase == Phase.IDLE || phase == Phase.FINISHED || phase == Phase.ERROR; }
+
+    boolean isActive() { return !bookId.isEmpty() && !isTerminal(); }
 }

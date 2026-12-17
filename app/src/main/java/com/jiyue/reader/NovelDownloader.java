@@ -120,8 +120,7 @@ final class NovelDownloader {
         Library library = new Library(context);
         boolean newStart = library.chapter(id) == 0 && library.offset(id) == 0 && library.chapterLink(id).isEmpty();
         Book book = prepare(context, id, newStart ? opening : null);
-        int resume = book.chapterForLink(library.chapterLink(id));
-        if (resume < 0) resume = Math.max(0, Math.min(library.chapter(id), book.chapterCount() - 1));
+        int resume = library.resumeChapter(book);
         if (book.isOnline()) {
             OnlineBookStore.fetch(context, book, resume, opening);
             if (library.format(id).isEmpty()) library.setFormat(id, "在线");

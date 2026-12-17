@@ -17,6 +17,19 @@
 
 冷启动还会在工作线程运行 [LegacyStorageCleanup](../app/src/main/java/com/jiyue/reader/LegacyStorageCleanup.java)，释放旧版公共书库记录的文档授权，并清理对应的偏好记录。
 
+### 组件分工与交接
+
+| 组件 | 生命周期与职责 |
+| --- | --- |
+| [BookOpeningController](../app/src/main/java/com/jiyue/reader/BookOpeningController.java) | 随 Activity 创建。管理加载页、首段预览、失败重试和初次选源。销毁前关闭预览，保留最后一次可见偏移。 |
+| [PendingBook](../app/src/main/java/com/jiyue/reader/PendingBook.java) | 每次开书创建一个任务。使用应用上下文读取文件或在线章节，向主线程提交预览和结果。旋转时解除旧监听，由新页面接手。主动返回时中断任务并丢弃迟到的回调。 |
+| [SourceFileJob](../app/src/main/java/com/jiyue/reader/SourceFileJob.java) | 书源文件导入可跨配置变化继续。页面暂停时解除监听，恢复后交付结果一次。 |
+| [SourceSwitchController](../app/src/main/java/com/jiyue/reader/SourceSwitchController.java) | 一次章节读取失败对应一个控制器。选择、重试和取消共用同一份失败位置。关闭阅读页时取消检查并关闭弹窗。 |
+| [ReadAloudController](../app/src/main/java/com/jiyue/reader/ReadAloudController.java) | 在 Activity 的 `onStart` 绑定播放服务，在 `onStop` 解除绑定。把菜单、悬浮条和播放器操作发给服务，将状态交给页面渲染。 |
+| [ReadAloudMedia](../app/src/main/java/com/jiyue/reader/ReadAloudMedia.java) | 由播放服务持有。活动会话按需创建系统媒体会话并发布通知。播放结束、出错或服务销毁时释放。 |
+
+开书与换源都通过 [ReadingStart](../app/src/main/java/com/jiyue/reader/ReadingStart.java) 把书、章序、偏移和可选正文传给 `MainActivity.openReader`。已有完整正文时直接排版，并按实际正文长度估算章内进度。没有正文时由 `ReadingView` 根据本地读取限制加载章节。
+
 ## 书籍如何进入本地书库
 
 | 操作 | 实现与落盘结果 |
@@ -24,7 +37,7 @@
 | 导入 TXT 或 EPUB | `BookImporter` 计算原始文件字节的 SHA-256 作为书籍 ID，解析器通过 `ChapterWriter` 写入正文和 JY02 索引。 |
 | 搜索后「直接阅读」或「继续阅读」 | `NovelDownloader.openOnline` 复用已有完整本，或建立、复用 JY03 在线目录，按需读取目标章。相同来源和目录路径对应同一书籍 ID。 |
 | 阅读菜单顶部「下载」 | `BookRangeDownload` 对 JY03 执行全本或当前章至末章的持久下载。按书籍 ID 合并请求，保留原目录、相对链接和进度。 |
-| 从书架打开 | `MainActivity.openStored` 在工作线程加载私有索引，`openReader` 优先按已保存的章节链接定位，找不到时使用限制在目录范围内的章序号。 |
+| 从书架打开 | `PendingBook.stored` 在工作线程加载私有索引。它与在线开书共用 `Library.resumeChapter`，优先按章节链接定位，找不到时将原章序限制在目录范围内。 |
 
 在线书的 ID 由固定前缀、书源 ID 和目录在该源内的路径计算 SHA-256。搜索结果可以把同名同作者的不同版本展示在一行，入库时仍按所选版本分别保存。[标识与下载实现](../app/src/main/java/com/jiyue/reader/NovelDownloader.java) · [范围下载](../app/src/main/java/com/jiyue/reader/BookRangeDownload.java)
 
@@ -67,7 +80,7 @@ TXT 以流式方式解码，支持 UTF-8、GB18030 和带 BOM 的 UTF-16。EPUB 
 
 ### 失败与换源
 
-首次打开失败可重试，也可选择备选版本重新打开。阅读途中取章失败时，用户可以保留当前版本、重试或主动换源。[OnlineSourceSwitch](../app/src/main/java/com/jiyue/reader/OnlineSourceSwitch.java) 在新目录中匹配规范化章名，无法唯一匹配时让用户选章。只有验证正文非空并保存候选信息后，`commitSourceSwitch` 才切换书籍。
+首次打开失败可重试，也可选择备选版本重新打开。阅读途中取章失败时，用户可以保留当前版本、重试或主动换源。[OnlineSourceSwitch](../app/src/main/java/com/jiyue/reader/OnlineSourceSwitch.java) 在新目录中匹配规范化章名，无法唯一匹配时让用户选章。工作线程验证正文非空并保存候选信息。主线程只接受当前请求的结果，再由 `Library.openAlternate` 一次写入活动书籍、书架属性与阅读位置。
 
 新版本以自己的书籍 ID 保存。定位时优先使用请求中的章内比例，否则把原偏移限制在新正文长度内。原书的置顶和自建分组可沿用，原书条目、下载文件与听书书签仍留在原 ID 下。换源失败时保留原来的阅读位置。
 
@@ -87,7 +100,7 @@ TXT 以流式方式解码，支持 UTF-8、GB18030 和带 BOM 的 UTF-16。EPUB 
 
 ### 页面与会话
 
-应用同一时间只维护一个朗读会话。`MainActivity` 通过本地 Binder 订阅 [ReadAloudState](../app/src/main/java/com/jiyue/reader/ReadAloudState.java)，按书籍 ID 区分正在看的书和正在听的书。`PREPARING`、`PLAYING`、`PAUSED` 都算活动状态。翻页、收起播放器或切回书架时，会话仍由服务持有。
+应用同一时间只维护一个朗读会话。`ReadAloudController` 通过本地 Binder 订阅 [ReadAloudState](../app/src/main/java/com/jiyue/reader/ReadAloudState.java)，按书籍 ID 区分正在看的书和正在听的书。`PREPARING`、`PLAYING`、`PAUSED` 都算活动状态。翻页、收起播放器或切回书架时，会话仍由服务持有。
 
 | 界面 | 状态与职责 |
 | --- | --- |
@@ -98,13 +111,13 @@ TXT 以流式方式解码，支持 UTF-8、GB18030 和带 BOM 的 UTF-16。EPUB 
 
 ### 服务与播放
 
-阅读菜单通过 `MainActivity` 启动 [ReadAloudService](../app/src/main/java/com/jiyue/reader/ReadAloudService.java)。[ReadAloudSession](../app/src/main/java/com/jiyue/reader/ReadAloudSession.java) 根据原文偏移分段，管理播放、暂停、续听和章节切换。服务统一处理音频焦点、通知和锁屏媒体控制。在线书只读取已经下载或完整缓存的章节，缺章时保留待听位置。正式应用保留 `INTERNET` 权限，用于书源配置、搜索、预览、在线阅读和下载。内置听书不会为缺章请求书源。
+阅读菜单通过 `ReadAloudController` 启动 [ReadAloudService](../app/src/main/java/com/jiyue/reader/ReadAloudService.java)。[ReadAloudSession](../app/src/main/java/com/jiyue/reader/ReadAloudSession.java) 根据原文偏移分段，管理播放、暂停、续听和章节切换。服务处理音频焦点，向 `ReadAloudMedia` 提交播放状态。同章内只改变句子位置时，页面仍会收到回调，系统媒体信息和通知沿用上次内容。在线书只读取已经下载或完整缓存的章节，缺章时保留待听位置。正式应用保留 `INTERNET` 权限，用于书源配置、搜索、预览、在线阅读和下载。内置听书不会为缺章请求书源。
 
 默认使用小燕。十个内置音色共用 [JiyueSpeech](../app/src/main/java/com/jiyue/reader/JiyueSpeech.java) 和 JNI 接口，按选择映射本地模型。自研 `libjiyue_tts.so` 在设备上合成 16 kHz 单声道 PCM16，由 AudioTrack 播放。试听使用随包 WAV。只有读者手动选择「系统语音」，服务才将正文片段交给设备上的 Android TTS 引擎，并筛选声明支持离线使用的中文音色。[听书流程及验收](离线听书实现方案.md) · [引擎构建说明](../native/jiyue-tts/README.md)
 
 [SpeechSegmenter](../app/src/main/java/com/jiyue/reader/SpeechSegmenter.java) 为每句保留章内区间，并把连续短句组成一批。内置合成线程记录每个原生区间对应的首帧。[SpeechPcmPlayer](../app/src/main/java/com/jiyue/reader/SpeechPcmPlayer.java) 在播放头越过首帧后通知会话，再由会话定位原句、更新高亮和书签。下一批可以提前合成，预取只限同章。详见[分句和合批规则](离线听书实现方案.md#分句和合批规则)。
 
-语速是跨书籍的全局偏好。`ReadAloudService.setSpeed` 保存档位并通知会话。服务重连时，Activity 会同步等待期间的选择。内置音色对当前批实时变速，下一批按新速度预合成。设备拒绝实时变速时，从正在发声的句子重新提交到本批末尾。系统语音每次提交一个片段，调速时从最近一次有效的范围回调位置续读。详见[变速路径与回退条件](离线听书实现方案.md#播放中切换倍速)。
+语速是跨书籍的全局偏好。`ReadAloudService.setSpeed` 保存档位并通知会话。服务重连时，`ReadAloudController` 会同步等待期间的语速与音色。内置音色对当前批实时变速，下一批按新速度预合成。设备拒绝实时变速时，从正在发声的句子重新提交到本批末尾。系统语音每次提交一个片段，调速时从最近一次有效的范围回调位置续读。详见[变速路径与回退条件](离线听书实现方案.md#播放中切换倍速)。
 
 ## 构建与回归入口
 
@@ -114,6 +127,7 @@ TXT 以流式方式解码，支持 UTF-8、GB18030 和带 BOM 的 UTF-16。EPUB 
 
 | 需要回归的行为 | 代表性测试 |
 | --- | --- |
+| 开书任务交接、取消和延迟交付 | [RetainedJobsTest](../app/src/test/java/com/jiyue/reader/RetainedJobsTest.java) |
 | 正文高亮范围、双栏跟页、跨章与滚屏首帧 | [ReaderHighlightTest](../app/src/test/java/com/jiyue/reader/ReaderHighlightTest.java) · [ReaderFlowTest](../app/src/test/java/com/jiyue/reader/ReaderFlowTest.java) · [ScrollPositionTest](../app/src/test/java/com/jiyue/reader/ScrollPositionTest.java) |
 | 导入缓存、书架操作与续读 | [BookImportCacheTest](../app/src/test/java/com/jiyue/reader/BookImportCacheTest.java) · [LibraryShelfTest](../app/src/test/java/com/jiyue/reader/LibraryShelfTest.java) · [ReaderFlowTest](../app/src/test/java/com/jiyue/reader/ReaderFlowTest.java) |
 | 搜索排序、逐源状态和版本选择 | [NovelSearchTest](../app/src/test/java/com/jiyue/reader/NovelSearchTest.java) · [ShelfOnlineTest](../app/src/test/java/com/jiyue/reader/ShelfOnlineTest.java) |

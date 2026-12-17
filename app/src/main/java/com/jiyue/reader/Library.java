@@ -92,15 +92,36 @@ final class Library {
     /** An active reading session can have a saved position without a shelf entry. */
     void opened(Book book, boolean addToShelf) {
         synchronized (SHELF_LOCK) {
-            List<String> ids = ids("books");
-            SharedPreferences.Editor edit = prefs.edit();
-            if (ids.remove(book.id) || addToShelf) {
-                ids.add(0, book.id);
-                edit.putString("books", new JSONArray(ids).toString());
+            opening(book, addToShelf).apply();
+        }
+    }
+
+    private SharedPreferences.Editor opening(Book book, boolean addToShelf) {
+        List<String> ids = ids("books");
+        SharedPreferences.Editor edit = prefs.edit();
+        if (ids.remove(book.id) || addToShelf) {
+            ids.add(0, book.id);
+            edit.putString("books", new JSONArray(ids).toString());
+        }
+        return edit.putString("title." + book.id, book.title)
+                .putInt("sections." + book.id, book.chapterCount())
+                .putString("active", book.id);
+    }
+
+    /** Publish a verified edition, its shelf metadata and its position in one edit. */
+    void openAlternate(Book original, ReadingStart start) {
+        synchronized (SHELF_LOCK) {
+            Book next = start.book;
+            boolean shelved = onShelf(original.id);
+            SharedPreferences.Editor edit = opening(next, shelved);
+            if (format(next.id).isEmpty()) edit.putString("format." + next.id, "在线");
+            if (shelved) {
+                String group = groupOf(original.id);
+                if (!UNGROUPED.equals(group)) edit.putString("group." + next.id, group);
+                if (isPinned(original.id)) edit.putBoolean("pinned." + next.id, true);
             }
-            edit.putString("title." + book.id, book.title)
-                    .putInt("sections." + book.id, book.chapterCount())
-                    .putString("active", book.id).apply();
+            putPosition(edit, next, start.chapter, start.offset, start.progress());
+            edit.apply();
         }
     }
 
@@ -250,6 +271,11 @@ final class Library {
     int chapter(String id) { return prefs.getInt("chapter." + id, 0); }
     int offset(String id) { return prefs.getInt("offset." + id, 0); }
     String chapterLink(String id) { return prefs.getString("chapterLink." + id, ""); }
+    int resumeChapter(Book book) {
+        int linked = book.chapterForLink(chapterLink(book.id));
+        return linked >= 0 ? linked : Math.max(0, Math.min(chapter(book.id), book.chapterCount() - 1));
+    }
+
     String active() { return prefs.getString("active", ""); }
     void backToShelf() { prefs.edit().remove("active").apply(); }
 
@@ -284,13 +310,19 @@ final class Library {
         String id = book.id;
         synchronized (SHELF_LOCK) {
             if (!prefs.contains("sections." + id) && !ids("books").contains(id)) return;
-            SharedPreferences.Editor edit = prefs.edit().putInt("chapter." + id, chapter).putInt("offset." + id, offset)
-                    .putString("chapterTitle." + id, book.chapterTitle(chapter))
-                    .putFloat("progress." + id, progress);
-            String link = book.stableChapterLink(chapter);
-            if (link.isEmpty()) edit.remove("chapterLink." + id); else edit.putString("chapterLink." + id, link);
+            SharedPreferences.Editor edit = prefs.edit();
+            putPosition(edit, book, chapter, offset, progress);
             edit.apply();
         }
+    }
+
+    private static void putPosition(SharedPreferences.Editor edit, Book book, int chapter, int offset, float progress) {
+        String id = book.id;
+        edit.putInt("chapter." + id, chapter).putInt("offset." + id, offset)
+                .putString("chapterTitle." + id, book.chapterTitle(chapter))
+                .putFloat("progress." + id, progress);
+        String link = book.stableChapterLink(chapter);
+        if (link.isEmpty()) edit.remove("chapterLink." + id); else edit.putString("chapterLink." + id, link);
     }
 
     ListenBookmark listenBookmark(String id) {

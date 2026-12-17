@@ -7,9 +7,11 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.rules.TemporaryFolder;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
@@ -37,13 +39,15 @@ public class OnlineSourceSwitchTest {
         Files.write(new File(book.directory(), "online.json").toPath(),
                 storedCurrent.toString().getBytes(StandardCharsets.UTF_8));
 
-        OnlineSourceSwitch.saveCandidates(null, book, Arrays.asList(current, alternate, mirror));
+        OnlineSourceSwitch.saveCandidates(book, Arrays.asList(current, alternate, mirror));
 
         Book reopened = Book.load(book.directory());
         assertEquals(2, OnlineSourceSwitch.allCandidates(reopened).size());
-        assertEquals(1, OnlineSourceSwitch.candidates(reopened).size());
-        assertEquals("so-2", OnlineSourceSwitch.candidates(reopened).get(0).source.id);
-        assertEquals("https://two.test/", OnlineSourceSwitch.candidates(reopened).get(0).source.baseUrl);
+        OnlineSourceSwitch.Editions editions = new OnlineSourceSwitch.Editions(reopened);
+        assertEquals("so-1", editions.current.source.id);
+        assertEquals(1, editions.alternatives.size());
+        assertEquals("so-2", editions.alternatives.get(0).source.id);
+        assertEquals("https://two.test/", editions.alternatives.get(0).source.baseUrl);
         assertEquals("https://two.test/", OnlineSourceSwitch.allCandidates(reopened).get(1).source.baseUrl);
         java.util.List<NovelSearch.Hit> legacy = Arrays.asList(current, alternate, mirror);
         JSONArray fixture = new JSONArray();
@@ -61,6 +65,59 @@ public class OnlineSourceSwitchTest {
         assertEquals(Collections.singletonList(1), OnlineSourceSwitch.matchingChapters(book, "第二章　归航"));
         assertTrue(OnlineSourceSwitch.matchingChapters(book, "第三章 暴雨").isEmpty());
         assertEquals(Arrays.asList(0, 2), OnlineSourceSwitch.matchingChapters(book, "第一章 出港"));
+    }
+
+    @Test public void verifiedChapterCarriesRealTextAndCommitsShelfAndPositionTogether() throws Exception {
+        Library library = new Library(RuntimeEnvironment.getApplication());
+        Book original = onlineBook(temporary.newFolder("old"), "起航", "回港");
+        Book next = onlineBook(temporary.newFolder("new"), "序", "起航", "回港");
+        library.opened(original);
+        library.savePosition(original, 0, 5, .2f);
+        String group = library.createGroup("在读", Collections.singleton(original.id));
+        library.setPinned(original.id, true);
+        library.setFormat(next.id, "离线");
+        OnlineSourceSwitch.CandidateBook candidate =
+                new OnlineSourceSwitch.CandidateBook(next, Collections.singletonList(1));
+        String body = "海风吹过甲板。";
+        Files.write(Book.chapterFile(next.directory(), 1).toPath(), body.getBytes(StandardCharsets.UTF_8));
+        ReadingStart verified = OnlineSourceSwitch.verify(original, candidate, 1, 42, .5f);
+        assertEquals(original.id, library.active());
+        assertFalse(library.onShelf(next.id));
+        assertEquals(body, verified.text);
+        assertEquals(4, verified.offset);
+        assertEquals(next.bookProgress(1, 4f / body.length()), verified.progress(), .0001f);
+        assertEquals(body.length(), OnlineSourceSwitch.verify(original, candidate, 1, 42, -1f).offset);
+
+        library.openAlternate(original, verified);
+        assertEquals(next.id, library.active());
+        assertEquals(Arrays.asList(next.id, original.id), library.books(group));
+        assertTrue(library.isPinned(next.id));
+        assertEquals("离线", library.format(next.id));
+        assertEquals(next.stableChapterLink(1), library.chapterLink(next.id));
+        assertEquals(4, library.offset(next.id));
+        assertEquals(5, library.offset(original.id));
+    }
+
+    @Test public void invalidBodyDoesNotPublishCandidateMetadata() throws Exception {
+        Book original = onlineBook(temporary.newFolder("old"), "起航");
+        Book next = onlineBook(temporary.newFolder("new"), "起航");
+        OnlineSourceSwitch.CandidateBook candidate =
+                new OnlineSourceSwitch.CandidateBook(next, Collections.singletonList(0));
+        Files.write(Book.chapterFile(next.directory(), 0).toPath(), "  ".getBytes(StandardCharsets.UTF_8));
+        assertThrows(IOException.class, () -> OnlineSourceSwitch.verify(original, candidate, 0, 0, 0f));
+        assertFalse(new File(next.directory(), "alternates.json").exists());
+    }
+
+    @Test public void resumeFollowsStableLinkThenClampsIndexIfLinkDisappears() throws Exception {
+        Library library = new Library(RuntimeEnvironment.getApplication());
+        File dir = temporary.newFolder("reordered");
+        Book original = onlineBook(dir, "序", "起航", "回港");
+        library.opened(original, false);
+        library.savePosition(original, 2, 3, .8f);
+        Book.writeOnlineIndex(new File(dir, "index"), original.title, Arrays.asList("回港", "序"),
+                Arrays.asList(original.stableChapterLink(2), original.stableChapterLink(0)));
+        assertEquals(0, library.resumeChapter(Book.load(dir)));
+        assertEquals(1, library.resumeChapter(onlineBook(dir, "序", "起航")));
     }
 
     private static Book onlineBook(File directory, String... titles) throws Exception {

@@ -1,5 +1,7 @@
 package com.jiyue.reader;
 
+import android.app.Notification;
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.media.MediaPlayer;
@@ -26,7 +28,9 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -99,6 +103,48 @@ public class ReadAloudServiceTest {
         TextToSpeech tts = ShadowTextToSpeech.getLastTextToSpeechInstance();
         Shadows.shadowOf(tts).getOnInitListener().onInit(TextToSpeech.SUCCESS);
         Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test public void systemVoiceOrderHonorsSavedAndDefaultOnlyForInstalledOfflineChinese() {
+        Voice saved = new Voice("saved", Locale.TAIWAN, 400, 100, false, Collections.emptySet());
+        Voice preferred = new Voice("default", Locale.CHINESE, 400, 100, false, Collections.emptySet());
+        Voice local = new Voice("local", Locale.CHINA, 400, 100, false, Collections.emptySet());
+        Voice online = new Voice("net", Locale.CHINA, 400, 100, true, Collections.emptySet());
+        Voice missing = new Voice("missing", Locale.CHINA, 400, 100, false,
+                Collections.singleton(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED));
+        Voice english = new Voice("en", Locale.US, 400, 100, false, Collections.emptySet());
+        HashSet<Voice> voices = new HashSet<>(Arrays.asList(online, english, local, saved, preferred, missing));
+        assertEquals(Arrays.asList(saved, preferred, local),
+                SystemVoiceSelector.candidates(voices, preferred, "saved"));
+        assertEquals(Arrays.asList(local, preferred, saved),
+                SystemVoiceSelector.candidates(voices, online, "missing"));
+        assertEquals(Collections.singletonList(preferred),
+                SystemVoiceSelector.candidates(null, preferred, ""));
+    }
+
+    @Test public void notificationFollowsPreparationPauseStopAndRestart() {
+        controller = Robolectric.buildService(ReadAloudService.class).create();
+        service = controller.get();
+        NotificationManager manager = (NotificationManager) service.getSystemService(Context.NOTIFICATION_SERVICE);
+        service.onStartCommand(startIntent(), 0, 1);
+        assertEquals(1, manager.getActiveNotifications().length);
+        Notification preparing = manager.getActiveNotifications()[0].getNotification();
+        assertEquals("取消", preparing.actions[0].title.toString());
+        assertEquals(ReadAloudService.ACTION_STOP,
+                Shadows.shadowOf(preparing.actions[0].actionIntent).getSavedIntent().getAction());
+        assertEquals(book.id, Shadows.shadowOf(preparing.contentIntent).getSavedIntent()
+                .getStringExtra(ReadAloudService.EXTRA_OPEN_LISTEN_BOOK));
+        service.pauseListening();
+        Notification paused = manager.getActiveNotifications()[0].getNotification();
+        assertEquals("继续", paused.actions[0].title.toString());
+        assertEquals(0, paused.flags & Notification.FLAG_ONGOING_EVENT);
+        service.stopListening();
+        assertEquals(0, manager.getActiveNotifications().length);
+        service.onStartCommand(startIntent(), 0, 2);
+        assertEquals(1, manager.getActiveNotifications().length);
+        controller.destroy();
+        controller = null;
+        assertEquals(0, manager.getActiveNotifications().length);
     }
 
     @Test public void previewPlaysImmediatelyAndReplacesPreviousClipWithoutStartingTts() {

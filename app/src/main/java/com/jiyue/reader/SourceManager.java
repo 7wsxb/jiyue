@@ -32,6 +32,7 @@ import java.util.Collections;
 import java.util.List;
 
 final class SourceManager {
+    static final int PICK_SOURCE = 43;
     private final Context context;
     private final ReadingSettings appearance;
     private final Runnable changed;
@@ -79,7 +80,7 @@ final class SourceManager {
                         .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
                         .setType("*/*");
                 try {
-                    ((Activity) context).startActivityForResult(pick, MainActivity.PICK_SOURCE);
+                    ((Activity) context).startActivityForResult(pick, PICK_SOURCE);
                 } catch (ActivityNotFoundException e) {
                     showImportError("无法打开系统文件选择器。");
                 }

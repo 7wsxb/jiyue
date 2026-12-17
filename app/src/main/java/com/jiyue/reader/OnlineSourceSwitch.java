@@ -8,6 +8,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -30,7 +31,7 @@ final class OnlineSourceSwitch {
 
     private OnlineSourceSwitch() {}
 
-    static void saveCandidates(Context context, Book book, List<NovelSearch.Hit> candidates) throws IOException {
+    static void saveCandidates(Book book, List<NovelSearch.Hit> candidates) throws IOException {
         File directory = book.directory();
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("无法保存备用书源。");
         JSONArray array = new JSONArray();
@@ -53,13 +54,23 @@ final class OnlineSourceSwitch {
         } finally { if (temp.exists()) temp.delete(); }
     }
 
-    static List<NovelSearch.Hit> candidates(Book book) {
-        List<NovelSearch.Hit> result = new ArrayList<>();
-        for (NovelSearch.Hit hit : allCandidates(book)) if (!sameEdition(book, hit)) result.add(hit);
-        return result;
+    static final class Editions {
+        final NovelSearch.Hit current;
+        final List<NovelSearch.Hit> alternatives = new ArrayList<>();
+
+        Editions(Book book) {
+            current = currentEdition(book);
+            for (NovelSearch.Hit hit : allCandidates(book, current)) {
+                if (!sameEdition(book, hit)) alternatives.add(hit);
+            }
+        }
     }
 
     static List<NovelSearch.Hit> allCandidates(Book book) {
+        return allCandidates(book, currentEdition(book));
+    }
+
+    private static List<NovelSearch.Hit> allCandidates(Book book, NovelSearch.Hit current) {
         File file = new File(book.directory(), "alternates.json");
         java.util.LinkedHashMap<String, NovelSearch.Hit> unique = new java.util.LinkedHashMap<>();
         if (file.isFile()) try {
@@ -74,14 +85,9 @@ final class OnlineSourceSwitch {
                 catch (JSONException ignored) { /* Keep other valid editions. */ }
             }
         } catch (IOException | JSONException ignored) { /* Recover the current edition below. */ }
-        NovelSearch.Hit current = currentEdition(book);
-        if (current != null) unique.putIfAbsent(stableIdentity(current), current);
+        if (current != null) unique.remove(stableIdentity(current));
         List<NovelSearch.Hit> result = new ArrayList<>(unique.values());
-        if (current != null) {
-            String currentId = stableIdentity(current);
-            result.removeIf(hit -> stableIdentity(hit).equals(currentId));
-            result.add(0, current);
-        }
+        if (current != null) result.add(0, current);
         return result;
     }
 
@@ -102,8 +108,6 @@ final class OnlineSourceSwitch {
         return new ArrayList<>(unique.values());
     }
 
-    static NovelSearch.Hit currentEditionFor(Book book) { return currentEdition(book); }
-
     static List<Integer> matchingChapters(Book book, String title) {
         String wanted = normalize(title);
         List<Integer> matches = new ArrayList<>();
@@ -115,11 +119,17 @@ final class OnlineSourceSwitch {
         return matches;
     }
 
-    static String verify(CandidateBook candidate, int chapter) throws IOException {
+    static ReadingStart verify(Book original, CandidateBook candidate, int chapter,
+                               int oldOffset, float fraction) throws IOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
         if (chapter < 0 || chapter >= candidate.book.chapterCount()) throw new IOException("目录中没有这一章。");
         String body = candidate.book.readChapter(chapter);
         if (body == null || body.trim().isEmpty()) throw new IOException("所选书源没有返回本章正文。");
-        return body;
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+        saveCandidates(candidate.book, allCandidates(original));
+        int offset = fraction >= 0f ? Math.round(body.length() * Math.min(1f, fraction))
+                : Math.max(0, Math.min(body.length(), oldOffset));
+        return new ReadingStart(candidate.book, chapter, offset, body);
     }
 
     private static boolean sameEdition(Book book, NovelSearch.Hit hit) {
