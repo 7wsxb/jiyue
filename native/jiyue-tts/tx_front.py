@@ -1,4 +1,4 @@
-"""Generate VoiceAI 16 kHz token IDs for the reader's shared lexicons."""
+"""Generate the VoiceAI 16 kHz and 22.05 kHz input inventories."""
 
 import argparse
 from pathlib import Path
@@ -11,11 +11,41 @@ from voiceai_graph import load_profile, SPEAKERS
 from voiceai_text import syllable_tokens
 
 
-def emit_c(path):
-    profiles = [load_profile(voice, "16k") for voice in SPEAKERS]
+def inventory(quality):
+    profiles = [load_profile(voice, quality) for voice in SPEAKERS]
     ids = profiles[0].ids
     if any(profile.ids != ids for profile in profiles) or max(ids.values()) > 255:
-        raise ValueError("VoiceAI 16 kHz mapping is not shared or no longer fits a byte")
+        raise ValueError(f"VoiceAI {quality} mapping is not shared or no longer fits a byte")
+    return ids
+
+
+def english_table(quality, ids):
+    cmu = [0] * 256
+    for i, symbol in enumerate(CMU_PHONES):
+        for stress, suffix in enumerate(("", "0", "1", "2")):
+            cmu[i | stress << 6] = ids.get("EN:" + symbol + suffix, 0)
+    if not all(cmu[code] for word in english_words().values() for code in word):
+        raise ValueError(f"VoiceAI {quality} cannot represent all English dictionary phones")
+    special = {"br": "<br>", "space": "EN: ", "comma": "EN:,", "colon": "EN::",
+               "semicolon": "EN:;", "stop": "EN:.", "query": "EN:?", "exclaim": "EN:!"}
+    yield from array(f"tx_cmu_{quality}", cmu, "uint8_t")
+    yield f"static const struct tx_inventory tx_{quality} = {{"
+    yield f"    .cmu = tx_cmu_{quality},"
+    for name, token in special.items():
+        yield f"    .{name} = {ids[token]},"
+    yield "};"
+
+
+def emit_c(path):
+    ids = inventory("16k")
+    high = inventory("22k")
+    # The Mandarin symbols, boundary markers and padding can be shared only
+    # after verifying the four supplied speaker configurations.
+    def common(table):
+        return {k: v for k, v in table.items() if not k.startswith("EN:") and k != "<br>"}
+
+    if common(ids) != common(high):
+        raise ValueError("VoiceAI Mandarin inventories differ across sample rates")
     # Recover spellings like yuan, hui, jue and shi from the dictionary's
     # contracted, toneless phone pairs. Reject any ambiguous conversion.
     readings = {item.split(",")[0] for item in PINYIN_DICT.values()}
@@ -28,23 +58,15 @@ def emit_c(path):
         pair = ids[start], ids[end]
         if mapping.setdefault(key, pair) != pair or key > 65535:
             raise ValueError(f"Ambiguous or out-of-range Mandarin reading {reading}")
-    cmu = [0] * 256
-    for i, symbol in enumerate(CMU_PHONES):
-        for stress, suffix in enumerate(("", "0", "1", "2")):
-            cmu[i | stress << 6] = ids.get("EN:" + symbol + suffix, 0)
-    if not all(cmu[code] for word in english_words().values() for code in word):
-        raise ValueError("VoiceAI cannot represent all phones in the English dictionary")
-    # All Chinese commas, colons, dashes and spaces share one ID in 16k.
-    special = {"BOS": "^", "EOS": "$", "PAD": "_", "BR": "<br>", "SPACE": " ",
-               "STOP": "。", "QUERY": "？", "EXCLAIM": "！", "EN_SPACE": "EN: ",
-               "EN_COMMA": "EN:,", "EN_STOP": "EN:.", "EN_QUERY": "EN:?", "EN_EXCLAIM": "EN:!"}
+    special = {"BOS": "^", "EOS": "$", "PAD": "_", "SPACE": " ",
+               "STOP": "。", "QUERY": "？", "EXCLAIM": "！"}
     if ({ids[t] for t in "，,；;：:—…、 "} != {ids[" "]} or
-            {ids["EN:" + t] for t in ",;:"} != {ids["EN:,"]}):
+            any(ids[a] != ids[b] for a, b in zip("。？！", ".?!"))):
         raise ValueError("VoiceAI punctuation aliases changed")
-    rows = ["/* Generated from the two supplied VoiceAI 16 kHz maps. */", "enum {"]
+    rows = ["/* Generated from both speakers' 16 kHz and 22.05 kHz maps. */", "enum {"]
     rows.extend(f"    TX_{name} = {ids[token]}," for name, token in special.items())
     rows.extend(["};", *array("tx_tone", [ids[str(i)] for i in range(1, 6)], "uint8_t"),
-                 *array("tx_cmu", cmu, "uint8_t"),
+                 *english_table("16k", ids), *english_table("22k", high),
                  "static const struct tx_syllable tx_zh[] = {"])
     rows.extend(f"    {{{key}, {start}, {end}}}," for key, (start, end) in sorted(mapping.items()))
     rows.append("};")

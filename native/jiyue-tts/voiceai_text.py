@@ -11,6 +11,9 @@ _SPELL = str.maketrans("0123456789", _DIGITS)
 _WIDTH = {ord(c): ord(c) - 0xfee0 for c in "０１２３４５６７８９．％＋－"}
 _WIDTH.update({i: i - 0xfee0 for i in (*range(0xff21, 0xff3b), *range(0xff41, 0xff5b))})
 _DATE = re.compile(r"(?<![0-9])([0-9]{4})([-/.])([0-9]{1,2})\2([0-9]{1,2})(?![0-9])")
+_CLOCK = re.compile(r"(?<![0-9¥￥+\-])(?<![0-9][:：∶])([0-9]{1,2})[:：∶]([0-9]{2})"
+                    r"(?:[:：∶]([0-9]{2}))?(?![0-9]|[:：∶][0-9])"
+                    r"(?:[ \t]*([AaPp])[Mm](?![A-Za-z]))?")
 _NUMBER = re.compile(r"(?P<sign>(?<![0-9])[+-])?(?P<yuan>[¥￥])?"
                      r"(?P<int>[0-9]{1,3}(?:,[0-9]{3})+(?![0-9])|[0-9]+)"
                      r"(?:\.(?P<frac>[0-9]+))?(?P<unit>%|[万亿]?元|[万亿])?")
@@ -53,6 +56,24 @@ def _date(match):
             + _cardinal(day, True) + suffix)
 
 
+def _clock(match):
+    hour, minutes, seconds, tag = match.groups("")
+    h, m, s = int(hour), int(minutes), int(seconds or "0")
+    if h > 24 or m > 59 or s > 59 or (h == 24 and (m or s)) or (tag and not 1 <= h <= 12):
+        return match[0]
+    result = {"": "", "a": "上午", "p": "下午"}[tag.lower()]
+    result += ("两" if h == 2 else _cardinal(hour, True)) + "点"
+    if m:
+        result += _cardinal(minutes) + "分"
+    elif s:
+        result += "过"
+    elif tag:
+        result += "整"
+    if s:
+        result += _cardinal(seconds, not m) + "秒"
+    return result
+
+
 def _number(match):
     sign, currency, whole, fraction, unit = match.groups("")
     whole = whole.replace(",", "")
@@ -82,9 +103,9 @@ def _number(match):
 
 
 def normalize(text):
-    """Expand calendar dates, RMB, percentages, cardinals and phone numbers."""
+    """Expand calendar dates, clocks, RMB, percentages, cardinals and phone numbers."""
     text = _DATE.sub(_date, text.translate(_WIDTH))
-    return _NUMBER.sub(_number, text)
+    return _NUMBER.sub(_number, _CLOCK.sub(_clock, text))
 
 
 def _english(word):

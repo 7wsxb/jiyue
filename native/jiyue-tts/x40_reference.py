@@ -25,26 +25,29 @@ def load_voice(identifier, root=DEFAULT_ROOT / "讯飞 X40"):
     return X40Model.from_dat(dat.read_bytes(), SPEAKERS[identifier])
 
 
-def predict(model, text):
+def predict(model, text, speed=1):
+    if not .5 <= speed <= 2:
+        raise ValueError("expected X40 speed in [0.5, 2]")
     phones, breaks = phones_for_text(text)
     binary = duration_features(phones, breaks)
     # Output 0 is the whole-phone estimate. Components 1..5 are individually
     # rounded and clamped to at least one 5 ms frame, then summed.
     durations = model.duration(binary)
-    states = np.maximum(1, np.floor(durations[:, 1:] + .5)).astype(np.int32)
+    states = np.maximum(1, np.floor(durations[:, 1:] / np.float32(speed) + .5)).astype(np.int32)
     lengths = states.sum(axis=1)
     auxiliary = np.concatenate([frame_features(row, *model.scales) for row in states])
-    normalized = model.acoustic(np.repeat(binary[:, :898], lengths, axis=0), auxiliary)
+    normalized = model.acoustic(np.repeat(binary[:, :898], lengths, axis=0),
+                                np.minimum(auxiliary, 127 / 64))
     return lengths, denormalize(normalized, model.stats)
 
 
-def synthesize(model, text):
-    lengths, frames = predict(model, text)
+def synthesize(model, text, speed=1):
+    lengths, frames = predict(model, text, speed)
     signal = render(frames)
     peak = np.max(np.abs(signal))
     if not np.isfinite(peak) or peak <= 0:
         raise ValueError("Invalid X40 waveform")
-    pcm = np.clip(signal * 2, -32768, 32767).astype("<i2")
+    pcm = np.clip(signal, -32768, 32767).astype("<i2")
     return pcm, {"speaker_id": model.speaker_id, "phones": len(lengths),
                  "frames": len(frames), "sample_rate": RATE, "samples": len(pcm),
                  "voiced_fraction": round(float(np.mean(frames[:, 44] >= .5)), 3)}

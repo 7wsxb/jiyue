@@ -14,15 +14,28 @@ static float expand_half(unsigned h) {
 }
 
 int tx_model_init(TxModel *model, const uint8_t *packed, size_t length, float *dst) {
-    if (!model || !packed || !dst || length != TX_PACKED_BYTES) return -1;
+    if (!model || !packed || !dst) return -1;
     memset(model, 0, sizeof(*model));
+    const TxSpan *spans;
+    size_t count;
+    if (length == TX_PACKED_BYTES_16K) {
+        model->channels = TX_CHANNELS_16K;
+        model->sample_rate = 16000;
+        spans = tx_spans_16k;
+        count = sizeof(tx_spans_16k)/sizeof(TxSpan);
+    } else if (length == TX_PACKED_BYTES_22K) {
+        model->channels = TX_CHANNELS_22K;
+        model->sample_rate = 22050;
+        spans = tx_spans_22k;
+        count = sizeof(tx_spans_22k)/sizeof(TxSpan);
+    } else return -1;
     const uint8_t *src = packed;
-    for (size_t i = 0; i < sizeof(tx_spans)/sizeof(tx_spans[0]); ++i) {
-        unsigned index = tx_spans[i].index, n = tx_spans[i].nw, b = tx_spans[i].nb;
+    for (size_t i = 0; i < count; ++i) {
+        unsigned index = spans[i].index, n = spans[i].nw, b = spans[i].nb;
         TxWeights *layer = index < TX_ENCODER_LAYERS ? model->encoder + index :
                            model->decoder + (index - TX_ENCODER_LAYERS);
         layer->w = dst;
-        if (tx_spans[i].half) {
+        if (spans[i].half) {
             for (unsigned j = 0; j < n; ++j)
                 dst[j] = expand_half(src[2*j] | ((unsigned)src[2*j+1] << 8));
             src += n*2;

@@ -113,11 +113,11 @@ TXT 以流式方式解码，支持 UTF-8、GB18030 和带 BOM 的 UTF-16。EPUB 
 
 阅读菜单通过 `ReadAloudController` 启动 [ReadAloudService](../app/src/main/java/com/jiyue/reader/ReadAloudService.java)。[ReadAloudSession](../app/src/main/java/com/jiyue/reader/ReadAloudSession.java) 根据原文偏移分段，管理播放、暂停、续听和章节切换。服务处理音频焦点，向 `ReadAloudMedia` 提交播放状态。同章内只改变句子位置时，页面仍会收到回调，系统媒体信息和通知沿用上次内容。在线书只读取已经下载或完整缓存的章节，缺章时保留待听位置。正式应用保留 `INTERNET` 权限，用于书源配置、搜索、预览、在线阅读和下载。内置听书不会为缺章请求书源。
 
-默认使用小燕。十个内置音色共用 [JiyueSpeech](../app/src/main/java/com/jiyue/reader/JiyueSpeech.java) 和 JNI 接口，按选择映射本地模型。自研 `libjiyue_tts.so` 在设备上合成 16 kHz 单声道 PCM16，由 AudioTrack 播放。试听使用随包 WAV。只有读者手动选择「系统语音」，服务才将正文片段交给设备上的 Android TTS 引擎，并筛选声明支持离线使用的中文音色。[听书流程及验收](离线听书实现方案.md) · [引擎构建说明](../native/jiyue-tts/README.md)
+默认使用小燕。十个内置音色共用 [JiyueSpeech](../app/src/main/java/com/jiyue/reader/JiyueSpeech.java) 和 JNI 接口。`libjiyue_tts.so` 在设备上合成单声道 PCM16，由 AudioTrack 播放。讯飞、搜狗使用 16 kHz。师兄和师妹由 [TencentVoiceQuality](../app/src/main/java/com/jiyue/reader/TencentVoiceQuality.java) 根据设备性能选择 16 或 22.05 kHz，试听 WAV 与正文模型使用同一采样率。只有读者手动选择「系统语音」，服务才将正文片段交给设备上的 Android TTS 引擎，并筛选声明支持离线使用的中文音色。[听书流程及验收](离线听书实现方案.md) · [引擎构建说明](../native/jiyue-tts/README.md)
 
 [SpeechSegmenter](../app/src/main/java/com/jiyue/reader/SpeechSegmenter.java) 为每句保留章内区间，并把连续短句组成一批。内置合成线程记录每个原生区间对应的首帧。[SpeechPcmPlayer](../app/src/main/java/com/jiyue/reader/SpeechPcmPlayer.java) 在播放头越过首帧后通知会话，再由会话定位原句、更新高亮和书签。下一批可以提前合成，预取只限同章。详见[分句和合批规则](离线听书实现方案.md#分句和合批规则)。
 
-语速是跨书籍的全局偏好。`ReadAloudService.setSpeed` 保存档位并通知会话。服务重连时，`ReadAloudController` 会同步等待期间的语速与音色。内置音色对当前批实时变速，下一批按新速度预合成。设备拒绝实时变速时，从正在发声的句子重新提交到本批末尾。系统语音每次提交一个片段，调速时从最近一次有效的范围回调位置续读。详见[变速路径与回退条件](离线听书实现方案.md#播放中切换倍速)。
+语速是跨书籍的全局偏好。`ReadAloudService.setSpeed` 保存档位并通知会话。服务重连时，`ReadAloudController` 会同步等待期间的语速与音色。内置音色通常按 1–2 倍合成，[SpeechTempo](../app/src/main/java/com/jiyue/reader/SpeechTempo.java) 使用 WSOLA 调整播放速度。播放中调速时，讯飞和搜狗实时调整当前批，腾讯根据已播放位置重新合成剩余文本。系统语音每次提交一个片段，调速时从最近一次有效的范围回调位置续读。详见[变速路径与回退条件](离线听书实现方案.md#播放中切换倍速)。
 
 ## 构建与回归入口
 

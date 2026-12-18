@@ -3,7 +3,7 @@ package com.jiyue.reader;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
-import android.media.PlaybackParams;
+import android.media.audiofx.LoudnessEnhancer;
 
 import java.io.IOException;
 import java.util.concurrent.BlockingQueue;
@@ -18,13 +18,18 @@ final class SpeechPcmPlayer {
         SpeedRejected(Throwable cause) { super("播放设备不支持当前变速比例", cause); }
     }
 
-    interface Output {
+    interface Device {
+        default int audioSessionId() { return 0; }
         int bufferFrames();
         int write(short[] data, int offset, int count);
         void start();
-        void setSpeed(float factor) throws SpeedRejected;
         long played();
         void close(boolean discard);
+    }
+
+    interface Output extends Device {
+        void setSpeed(float factor) throws SpeedRejected;
+        default void finishInput() {}
     }
 
     interface Factory {
@@ -35,7 +40,11 @@ final class SpeechPcmPlayer {
     static final short[] END = new short[0], ERROR = new short[0];
     private final Factory factory;
 
-    SpeechPcmPlayer() { this(AndroidOutput::new); }
+    SpeechPcmPlayer() { this(SpeechPcmPlayer::openOutput); }
+
+    static Output openOutput(int sampleRate) throws IOException {
+        return new SpeechTempo(new AndroidOutput(sampleRate), sampleRate);
+    }
 
     SpeechPcmPlayer(Factory factory) { this.factory = factory; }
 
@@ -52,16 +61,25 @@ final class SpeechPcmPlayer {
     void play(BlockingQueue<short[]> blocks, int sampleRate, Runnable onStart,
               BooleanSupplier cancelled, DoubleSupplier playbackFactor, LongConsumer onPlayed)
             throws IOException, InterruptedException {
+        play(blocks, sampleRate, onStart, cancelled, playbackFactor, onPlayed, -1);
+    }
+
+    void play(BlockingQueue<short[]> blocks, int sampleRate, Runnable onStart,
+              BooleanSupplier cancelled, DoubleSupplier playbackFactor, LongConsumer onPlayed, int sid)
+            throws IOException, InterruptedException {
         check(cancelled);
         short[] first = blocks.take();
         check(cancelled);
         if (first.length == 0 || sampleRate <= 0) throw new IOException("没有可播放的语音");
         Output output = factory.open(sampleRate);
+        LoudnessEnhancer effect = null;
         boolean complete = false;
         try {
+            effect = VoiceLoudness.attach(output::audioSessionId, sid);
             stream(output, blocks, first, onStart, cancelled, playbackFactor, onPlayed);
             complete = !cancelled.getAsBoolean();
         } finally {
+            VoiceLoudness.release(effect);
             output.close(!complete);
         }
     }
@@ -107,6 +125,7 @@ final class SpeechPcmPlayer {
                 ending = next == END;
                 if (!ending && next.length == 0) throw new IOException("语音合成失败");
                 if (ending && played >= sent) return;
+                if (ending) output.finishInput();
                 // Prime a short final block without counting silence as part of the sentence.
                 block = ending ? new short[capacity] : next;
                 offset = 0;
@@ -132,7 +151,7 @@ final class SpeechPcmPlayer {
         if (Thread.interrupted() || cancelled.getAsBoolean()) throw new InterruptedException();
     }
 
-    private static final class AndroidOutput implements Output {
+    static final class AndroidOutput implements Device {
         private final AudioTrack track;
 
         AndroidOutput(int sampleRate) throws IOException {
@@ -147,10 +166,11 @@ final class SpeechPcmPlayer {
                     .setAudioFormat(new AudioFormat.Builder().setSampleRate(sampleRate)
                             .setChannelMask(mono).setEncoding(format).build())
                     .setTransferMode(AudioTrack.MODE_STREAM)
-                    // A live switch from 0.75x to 2x needs more than 2.67 minimum buffers.
-                    .setBufferSizeInBytes(Math.max(minimum * 3, sampleRate / 8 * Short.BYTES))
+                    .setBufferSizeInBytes(Math.max(minimum, sampleRate / 8 * Short.BYTES))
                     .build();
         }
+
+        @Override public int audioSessionId() { return track.getAudioSessionId(); }
 
         @Override public int bufferFrames() { return track.getBufferSizeInFrames(); }
 
@@ -159,16 +179,6 @@ final class SpeechPcmPlayer {
         }
 
         @Override public void start() { track.play(); }
-
-        @Override public void setSpeed(float factor) throws SpeedRejected {
-            try {
-                track.setPlaybackParams(new PlaybackParams().allowDefaults()
-                        .setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_FAIL)
-                        .setPitch(1f).setSpeed(factor));
-            } catch (IllegalArgumentException | IllegalStateException | UnsupportedOperationException rejected) {
-                throw new SpeedRejected(rejected);
-            }
-        }
 
         @Override public long played() { return Integer.toUnsignedLong(track.getPlaybackHeadPosition()); }
 

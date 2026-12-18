@@ -1,4 +1,4 @@
-"""Check native VoiceAI 16 kHz operators against independent NumPy tensors."""
+"""Check native VoiceAI operators against independent NumPy tensors at both rates."""
 import ctypes as ct
 from dataclasses import replace
 import os
@@ -40,7 +40,9 @@ class NativeVoiceAiOperators(unittest.TestCase):
         cls.c.tx_relative_embeddings.argtypes = [FP, FP, I, I, I]
         cls.c.tx_inverse_spline.argtypes = [FP, FP, FP, I]
         cls.c.tx_encoder_noise.argtypes = [FP, I, F]
-        cls.c.tx_path_attention.argtypes = [FP, FP, FP, I, F, F, F, I, ct.POINTER(FP), IP]
+        cls.c.tx_path_attention.argtypes = [FP, FP, FP, I, F, F, F, I, ct.POINTER(FP), IP, I]
+        cls.c.tx_frame_counts.argtypes = [FP, I, F, F, I, IP]
+        cls.c.tx_path_frames.argtypes = [FP, FP, IP, I, F, I, ct.POINTER(FP), I]
         cls.libc = ct.CDLL(None)
         cls.libc.free.argtypes = [ct.c_void_p]
         cls.libc.free.restype = None
@@ -73,11 +75,25 @@ class NativeVoiceAiOperators(unittest.TestCase):
             actual = np.empty_like(y)
             self.assertEqual(self.c.tx_inverse_spline(ptr(p), ptr(y), ptr(actual), y.size), 1)
             np.testing.assert_allclose(actual, inverse_spline(p, y), atol=1e-6, rtol=1e-6)
-            np.testing.assert_array_equal(actual[np.abs(y) >= 5], y[np.abs(y) >= 5])
+            np.testing.assert_array_equal(actual[np.abs(y) > 5], y[np.abs(y) > 5])
         p[0, 19] = np.inf
         self.assertEqual(self.c.tx_inverse_spline(ptr(p), ptr(y), ptr(actual), y.size), 0)
         p[0, 19], y[-1] = 0, np.nan
         self.assertEqual(self.c.tx_inverse_spline(ptr(p), ptr(y), ptr(actual), y.size), 0)
+
+    def test_spline_float32_boundaries(self):
+        # arm64 25be9fd3, 0x673834..0x673c0c. The upper endpoint goes
+        # through the last bin. In a narrow bin it need not round to +5.
+        y = np.array([-5, -4.875, -2.1, -.1, 0, 1.125, 2.7, 4.875, 5], np.float32)
+        p = np.zeros((len(y), 29), np.float32)
+        p[:, 9:11] = 130
+        p[:, 20:] = [100, 20, 10, 1, 0, -1, -10, -20, -100]
+        expected = np.array([0xc0a00000, 0xc09ff6f9, 0xc09fdc86, 0xc09fd2ab,
+                             0xc09fd232, 0xc09fccc9, 0xc09fc429, 0xc09fa91b,
+                             0x409ffea7], np.uint32).view(np.float32)
+        np.testing.assert_array_equal(inverse_spline(p, y), expected)
+        self.assertEqual(self.c.tx_inverse_spline(ptr(p), ptr(y), ptr(y), y.size), 1)
+        np.testing.assert_array_equal(y, expected)
 
     def test_encoder_noise_layout_and_reset(self):
         tokens = ["^", "n", "$"] * 47
@@ -95,22 +111,54 @@ class NativeVoiceAiOperators(unittest.TestCase):
         frames = self.c.tx_path_attention(ptr(mean), ptr(scale), ptr(logw), n, speed,
                                           profile.length_scale, profile.noise_scale, budget,
                                           ct.byref(latent), durations.ctypes.data_as(IP)
-                                          if with_durations else None)
+                                          if with_durations else None, profile.hidden_channels)
         if not frames:
             self.assertFalse(latent)
             return None
         try:
-            pcm_input = np.ctypeslib.as_array(latent, shape=(96, frames)).copy()
+            pcm_input = np.ctypeslib.as_array(latent, shape=(profile.hidden_channels, frames)).copy()
             return pcm_input, durations
         finally:
             self.libc.free(latent)
 
+    def test_preflight_and_edited_durations(self):
+        logw = np.log(np.array([.1, 14.5, 2.3, 3.9], np.float32))
+        counts = (I * 4)()
+        self.assertEqual(self.c.tx_frame_counts(ptr(logw), 4, 1, 1, 32, counts), 23)
+        self.assertEqual(counts[:], [1, 15, 3, 4])
+        counts[1] = 11
+        for channels in (96, 192):
+            mean = np.arange(channels*4, dtype=np.float32).reshape(channels, 4)
+            latent = FP()
+            args = (ptr(mean), ptr(mean), counts, 4, 0)
+            self.assertEqual(self.c.tx_path_frames(*args, 18, ct.byref(latent), channels), 0)
+            self.assertFalse(latent)
+            self.assertEqual(self.c.tx_path_frames(*args, 19, ct.byref(latent), channels), 19)
+            try:
+                actual = np.ctypeslib.as_array(latent, shape=(channels, 19))
+                np.testing.assert_array_equal(actual, np.repeat(mean, counts[:], axis=1))
+            finally:
+                self.libc.free(latent)
+            counts[1] = 0
+            self.assertEqual(self.c.tx_path_frames(*args, 19, ct.byref(latent), channels), 0)
+            self.assertFalse(latent)
+            counts[1] = 11
+
+    def test_frame_count_multiplies_by_reciprocal(self):
+        # For this pair 0x67139c..0x671410 rounds the product to exactly
+        # 1.0. Direct division gives 1.0000000000000002 and costs a frame.
+        logw = np.array([float.fromhex("-0x1.c00062p-18")], np.float32)
+        speed = float.fromhex("0x1.ffff2p-1")
+        count = (I * 1)()
+        self.assertEqual(self.c.tx_frame_counts(ptr(logw), 1, speed, 1, 2, count), 1)
+        self.assertEqual(count[0], 1)
+
     def test_both_voices_duration_speed_and_frame_order(self):
         rng = np.random.default_rng(274)
-        mean, scale = rng.normal(size=(2, 96, 17)).astype(np.float32)
         logw = np.linspace(-2, 2, 17, dtype=np.float32)
-        for voice in SPEAKERS:
-            base = load_profile(voice, "16k")
+        for voice, quality in ((v, q) for v in SPEAKERS for q in ("16k", "22k")):
+            base = load_profile(voice, quality)
+            mean, scale = rng.normal(size=(2, base.hidden_channels, 17)).astype(np.float32)
             for profile, speed in [(base, 1), (base, 1.6), (replace(base, noise_scale=0), .8),
                                    (replace(base, length_scale=1.25), 1.2)]:
                 expected, d = path_attention(profile, mean, scale, logw, speed)
@@ -125,6 +173,7 @@ class NativeVoiceAiOperators(unittest.TestCase):
         mean = np.zeros((96, 3), np.float32)
         logw = np.log(np.array([.01, 1.5, 3.5], np.float32))
         self.assertIsNone(self._run_path(profile, mean, mean, logw, budget=6))
+        self.assertIsNone(self._run_path(replace(profile, hidden_channels=128), mean, mean, logw))
         for sign in (-1, 1):
             near = self._run_path(profile, mean, mean + sign * 10, logw, budget=7)
             far = self._run_path(profile, mean, mean + sign * 100, logw)

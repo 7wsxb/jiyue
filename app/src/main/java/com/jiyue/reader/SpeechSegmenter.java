@@ -14,6 +14,8 @@ import java.util.Set;
  */
 final class SpeechSegmenter {
     static final int DEFAULT_MAX_LENGTH = 160;
+    // Private UTF-16 separator. Native renders across it when both sides fit.
+    static final char JOIN = '\u001f';
     private static final int MIN_TAIL = 8;
     private static final ThreadLocal<BreakIterator> WORDS =
             ThreadLocal.withInitial(() -> BreakIterator.getWordInstance(Locale.CHINESE));
@@ -45,16 +47,14 @@ final class SpeechSegmenter {
             Segment current = first;
             int count = first.text.length();
             while (true) {
-                Segment candidate = next(chapter, current.end, voice.segmentLength());
+                Segment candidate = firstAtOrAfter(chapter, current.end, current.end, voice);
                 if (candidate == null || count >= voice.batchTarget()
                         || hasBlankLine(chapter, current, candidate)
                         || !hasSpeech(current) || !hasSpeech(candidate)) {
                     next = candidate;
                     break;
                 }
-                // Give native a definite boundary even after quotes, ellipses and
-                // English periods. Separators are never counted as chapter text.
-                spoken.append('\n').append(candidate.text);
+                spoken.append(canJoin(chapter, current, candidate) ? JOIN : '\n').append(candidate.text);
                 count += candidate.text.length();
                 sentences.add(candidate);
                 current = candidate;
@@ -64,6 +64,16 @@ final class SpeechSegmenter {
 
         private static boolean hasSpeech(Segment segment) {
             return segment.text.codePoints().anyMatch(Character::isLetterOrDigit);
+        }
+
+        private static boolean canJoin(CharSequence chapter, Segment left, Segment right) {
+            // Keep paragraph breaks, indentation and forced cuts separate.
+            if (left.end != right.start || isWhitespace(chapter.charAt(left.end - 1))
+                    || right.text.length() != right.end - right.start) return false;
+            int i = left.text.length() - 1;
+            while (i >= 0 && isClosing(left.text.charAt(i))) i--;
+            return i >= 0 && (isTerminator(left.text.charAt(i))
+                    || "；;，,：、.".indexOf(left.text.charAt(i)) >= 0);
         }
 
         private static boolean hasBlankLine(CharSequence chapter, Segment left, Segment right) {
@@ -116,24 +126,29 @@ final class SpeechSegmenter {
     }
 
     static Segment firstAtOrAfter(CharSequence text, int start, int offset, int maxLength) {
-        return find(text, 0, start, Math.max(start, offset), maxLength);
+        return find(text, 0, start, Math.max(start, offset), maxLength, false);
+    }
+
+    static Segment firstAtOrAfter(CharSequence text, int start, int offset, ReadingVoice voice) {
+        return find(text, 0, start, Math.max(start, offset), voice.segmentLength(), voice.builtIn());
     }
 
     /** Continue at a known segment boundary without rescanning the chapter. */
     static Segment next(CharSequence text, int start, int maxLength) {
-        return find(text, 0, start, start, maxLength);
+        return find(text, 0, start, start, maxLength, false);
     }
 
     private static void scan(CharSequence text, int base, int maxLength, Sink sink) {
         int start = 0;
         Segment segment;
-        while ((segment = find(text, base, start, start, maxLength)) != null) {
+        while ((segment = find(text, base, start, start, maxLength, false)) != null) {
             sink.onSegment(segment);
             start = segment.end - base;
         }
     }
 
-    private static Segment find(CharSequence text, int base, int start, int minimum, int maxLength) {
+    private static Segment find(CharSequence text, int base, int start, int minimum, int maxLength,
+                                boolean offline) {
         int maximum = Math.max(4, maxLength);
         int n = text.length();
         while (start < n) {
@@ -143,7 +158,7 @@ final class SpeechSegmenter {
                     && text.charAt(from) != '\n' && text.charAt(from) != '\r') from++;
             if (from == n) return null;
             int limit = from + Math.min(n - from, maximum);
-            int end = sentenceEnd(text, from, limit, n);
+            int end = sentenceEnd(text, from, limit, n, offline);
             int split = end <= limit ? end : longSplit(text, from, limit);
             if (split > minimum) {
                 int to = split;
@@ -158,18 +173,18 @@ final class SpeechSegmenter {
         return null;
     }
 
-    private static int sentenceEnd(CharSequence text, int start, int limit, int n) {
+    private static int sentenceEnd(CharSequence text, int start, int limit, int n, boolean offline) {
         for (int i = start; i < limit; i++) {
             char c = text.charAt(i);
             if (c == '\n' || c == '\r') {
                 if (c == '\r' && i + 1 < n && text.charAt(i + 1) == '\n') return i + 2;
                 return i + 1;
             }
-            if (isTerminator(c) && !(c == '．' && insideToken(text, i))) {
+            if (offline && c == ' ' && i - start > 30) return i + 1;
+            if ((isTerminator(c) && !(c == '．' && insideToken(text, i)))
+                    || (offline && offlineBoundary(text, start, i, n))) {
                 int end = i + 1;
-                while (end <= limit && end < n && (isTerminator(text.charAt(end)) || isClosing(text.charAt(end)))) {
-                    end++;
-                }
+                while (end <= limit && end < n && trailing(text, end, offline)) end++;
                 return end;
             }
             if (c == '.' && periodBoundary(text, start, i, n)) {
@@ -179,6 +194,26 @@ final class SpeechSegmenter {
             }
         }
         return n;
+    }
+
+    private static boolean offlineBoundary(CharSequence text, int start, int i, int n) {
+        char c = text.charAt(i);
+        if (isSemicolon(c)) return true;
+        boolean beforeNumber = i + 1 < n && Character.isDigit(text.charAt(i + 1));
+        if (c == '.') return !beforeNumber && !abbreviated(text, start, i);
+        if (i - start <= 15) return false;
+        return c == '，' || c == '、' || (c == '：' && !insideToken(text, i))
+                || (c == ',' && !beforeNumber);
+    }
+
+    private static boolean isSemicolon(char c) { return c == ';' || c == '；'; }
+
+    private static boolean trailing(CharSequence text, int i, boolean offline) {
+        char c = text.charAt(i);
+        if (isTerminator(c) || isClosing(c)) return true;
+        if (!offline) return false;
+        return isSemicolon(c) || (c == '.' &&
+                (i + 1 == text.length() || !Character.isDigit(text.charAt(i + 1))));
     }
 
     private static boolean periodBoundary(CharSequence text, int start, int dot, int n) {
@@ -272,7 +307,7 @@ final class SpeechSegmenter {
         char next = text.charAt(i + 1);
         if ("￥¥$+-＋－".indexOf(c) >= 0 && Character.isDigit(next)) return true;
         if (c == '-' || c == '\'' || c == '’') return tokenChar(prev) && tokenChar(next);
-        return ".,:/．：／".indexOf(c) >= 0 && Character.isDigit(prev) && Character.isDigit(next);
+        return ".,:/．：∶／".indexOf(c) >= 0 && Character.isDigit(prev) && Character.isDigit(next);
     }
 
     private static boolean isTerminator(char c) {

@@ -365,7 +365,7 @@ public final class ReadingView extends FrameLayout {
             offset = pages.pageStart();
         }
         SpeechSegmenter.Segment segment = SpeechSegmenter.firstAtOrAfter(
-                sectionText, offset, ReadAloudPreferences.selectedVoice(getContext()).segmentLength());
+                sectionText, 0, offset, ReadAloudPreferences.selectedVoice(getContext()));
         return new VisiblePosition(displayed, offset, segment == null ? "" : segment.text);
     }
 

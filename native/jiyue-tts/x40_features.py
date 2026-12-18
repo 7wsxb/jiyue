@@ -276,7 +276,10 @@ def _labels(phones, breaks):
         if phone in (49, 50):
             if tone != 0:
                 raise ValueError("Pauses require tone 0")
-            edges[-1] = max(edges[-1], 8 if phone == 49 else 10)
+            # A phrase-internal SP keeps tone context across its level-4
+            # boundary. Punctuation and silence terminate that context.
+            if phone != 49 or edges[-1] != 4:
+                edges[-1] = max(edges[-1], 8 if phone == 49 else 10)
             owners.append(len(labels) - 1)
             continue
         if 1 <= phone <= 47:

@@ -7,6 +7,7 @@ from pypinyin import Style, lazy_pinyin
 from pypinyin.contrib.tone_convert import to_finals, to_initials
 
 from sg_dictionary import CMU_PHONES, english_words
+from sogou_front import mandarin_word_ends
 
 # Local labels, before expansion to the question table's Mandarin namespace.
 _INVENTORY = """
@@ -78,14 +79,18 @@ def _tokens(text):
     for i, chunk in enumerate(_WORD.split(text)):
         if i % 2:
             for reading in _readings(chunk):
-                yield from _english_syllables(reading)
+                for phones, stress, end in _english_syllables(reading):
+                    yield phones, stress, end, True
             continue
-        for token in lazy_pinyin(chunk, style=Style.TONE3, neutral_tone_with_five=True,
-                                 tone_sandhi=True, errors=list):
+        ends = mandarin_word_ends(chunk)
+        readings = lazy_pinyin(chunk, style=Style.TONE3, neutral_tone_with_five=True,
+                               tone_sandhi=True, errors=list)
+        for pos, token in enumerate(readings, 1):
             match = re.fullmatch(r"([a-zü]+)([1-5])", token)
             if match:
-                yield syllable_ids(match[1]), int(match[2]), None
-            elif len(token) == 1 and (token.isspace() or unicodedata.category(token).startswith("P")):
+                yield syllable_ids(match[1]), int(match[2]), pos in ends, False
+            elif len(token) == 1 and (token == "\x1b" or token.isspace()
+                                      or unicodedata.category(token).startswith("P")):
                 yield token
             else:
                 raise ValueError(f"Unsupported X40 input at {token!r}")
@@ -98,31 +103,43 @@ def phones_for_text(text):
     delimit larger units. No vendor text engine is needed.
     """
     phones, breaks = [(SIL, 0)], [0]
-    position, pending = 0, 0
+    position, group_size, pending = 0, 0, 0
     for token in _tokens(text):
         if isinstance(token, str):
             if token in "。？！.!?…\n":
                 pending = 10
             elif token in "，、,;；：:":
                 pending = max(pending, 8)
+            elif token == "\x1d":
+                pending = max(pending, 4)
+            elif token == "\x1b" and len(phones) > 1 and not pending:
+                breaks[-1] = 2
+                group_size = 0
             continue
-        if pending and position:
+        if pending and len(phones) > 1:
             breaks[-1] = pending
             phones.append((SP, 0))
             breaks.append(0)
-            position = 0
+            position = group_size = 0
         pending = 0
-        ids, tone, word_end = token
-        if word_end is not None and phones[-1][0] >= 54:
+        ids, tone, word_end, english = token
+        if english and phones[-1][0] >= 54:
             breaks[-1] = max(2, breaks[-1])
         for phone in ids:
             phones.append((phone, tone))
             breaks.append(0)
         position += 1
-        if word_end is False:
-            breaks[-1] = 1
-        elif word_end or position % 2 == 0:
-            breaks[-1] = 4 if position % 4 == 0 else 2
+        if english:
+            position %= 4
+            group_size = position % 2
+            breaks[-1] = (4 if position == 0 else 2) if word_end else 1
+        else:
+            group_size += 1
+            if word_end and group_size >= 2:
+                breaks[-1] = 4 if position >= 4 else 2
+                group_size = 0
+                if position >= 4:
+                    position = 0
     if len(phones) == 1:
         raise ValueError("No speakable X40 text")
     breaks[-1] = 10

@@ -1,4 +1,4 @@
-/* VoiceAI 16 kHz inverse flow and waveform generator, graphs 100001/100002. */
+/* VoiceAI inverse flow and waveform generator, graphs 100001/100002. */
 #include "tx_decoder.h"
 #if __STDC_HOSTED__
 #include <math.h>
@@ -13,7 +13,7 @@ float expf(float);
 float tanhf(float);
 #endif
 
-enum { H = 96, HOP = 256, FIRST = 16, BLOCK = 64, UP_CONTEXT = 8, FLOW_CONTEXT = 35 };
+enum { HOP = 256, FIRST = 16, BLOCK = 64, UP_CONTEXT = 8, FLOW_CONTEXT = 35 };
 typedef float Vec4 __attribute__((vector_size(16), aligned(4), may_alias));
 
 /* Accumulate one kernel tap, reusing each group of eight weights for four
@@ -60,14 +60,14 @@ static void bias(float *y, const float *b, int n, int co) {
 }
 
 static void convolve(const TxWeights *l, float *y, const float *x, int n, int ci,
-                     int co, int kernel, int dilation, int add) {
-    if (!add) bias(y, l->b, n, co);
+                     int co, int kernel, int dilation, int start, int end) {
+    bias(y, l->b, end-start, co);
     for (int k = 0; k < kernel; ++k) {
         int offset = (k - kernel/2) * dilation;
-        int first = offset < 0 ? -offset : 0;
-        int last = offset > 0 ? n-offset : n;
+        int first = start < -offset ? -offset : start;
+        int last = end > n-offset ? n-offset : end;
         if (last > first)
-            accumulate(y + first*co, x + (first+offset)*ci, l->w + k*ci*co,
+            accumulate(y + (first-start)*co, x + (first+offset)*ci, l->w + k*ci*co,
                        last-first, ci, co, co, ci);
     }
 }
@@ -78,7 +78,7 @@ static float leaky(float x, float slope) {
 
 /* Layers 1..172 alternate channel reversal with additive coupling. Each
  * coupling block has four gated convolutions and one skip projection. */
-static void flow(const TxWeights *l, float *x, const float *latent, int frames, int n) {
+static void flow(const TxWeights *l, float *x, const float *latent, int frames, int n, int H) {
     int size = n*H;
     float *state = x + size, *skip = state + size, *gate = skip + size, *tmp = gate + 2*size;
     for (int t = 0; t < n; ++t)
@@ -99,13 +99,13 @@ static void flow(const TxWeights *l, float *x, const float *latent, int frames, 
         const int gates[] = {6, 15, 24, 32};
         for (int j = 0; j < 4; ++j) {
             int index = gates[j], co = j == 3 ? H : 2*H;
-            convolve(l+index, gate, state, n, H, 2*H, 5, 1, 0);
+            convolve(l+index, gate, state, n, H, 2*H, 5, 1, 0, n);
             for (int t = 0; t < n; ++t) {
                 const float *g = gate + t*2*H;
                 for (int k = 0; k < H; ++k)
-                    tmp[t*H+k] = tanhf(g[k]) / (1.0f + expf(-g[H+k]));
+                    tmp[t*H+k] = tanhf(g[k]) * (1.0f / (1.0f + expf(-g[H+k])));
             }
-            convolve(l+index+5, gate, tmp, n, H, co, 1, 1, 0);
+            convolve(l+index+5, gate, tmp, n, H, co, 1, 1, 0, n);
             for (int t = 0; t < n; ++t) {
                 for (int k = 0; k < H; ++k) {
                     if (j < 3) state[t*H+k] += gate[t*co+k];
@@ -113,7 +113,7 @@ static void flow(const TxWeights *l, float *x, const float *latent, int frames, 
                 }
             }
         }
-        convolve(l+41, tmp, skip, n, H, H/2, 1, 1, 0);
+        convolve(l+41, tmp, skip, n, H, H/2, 1, 1, 0, n);
         for (int t = 0; t < n; ++t)
             for (int j = 0; j < H/2; ++j) x[t*H+H/2+j] -= tmp[t*(H/2)+j];
     }
@@ -131,25 +131,31 @@ static void upsample(const TxWeights *l, float *y, const float *x, int n, int c,
     }
 }
 
-/* Layers 175..257. Three residual paths start at the same upsampled tensor.
- * Accumulate the second convolution into the running sum to save one buffer. */
+/* Layers 195..199, repeated at +28 and +56: each branch adds its skip
+ * after the second convolution, then the three branches add left to right.
+ * Tile that convolution so the branch doesn't need another full buffer. */
 static void residual(const TxWeights *l, float *sum, float *tmp, float *activated,
                      const float *y, int n, int c, float slope) {
     int size = n*c;
-    for (int i = 0; i < size; ++i) activated[i] = leaky(y[i], 0.1f);
+    enum { ROWS = 32, MAX_CHANNELS = 128 };
+    float tile[ROWS*MAX_CHANNELS];
     for (int j = 0; j < 3; ++j) {
         int kernel = 3 + 2*j;
         const TxWeights *first = l + 5 + 5*j, *second = first + 4;
-        convolve(first, tmp, activated, n, c, c, kernel, j+1, 0);
-        for (int t = 0; t < n; ++t) {
-            for (int k = 0; k < c; ++k) {
-                int i = t*c+k;
-                float r = tmp[i] + y[i];
-                sum[i] = (j ? sum[i] : 0.0f) + r + second->b[k];
-                tmp[i] = leaky(r, 0.1f);
+        for (int i = 0; i < size; ++i) activated[i] = leaky(y[i], 0.1f);
+        convolve(first, tmp, activated, n, c, c, kernel, j+1, 0, n);
+        for (int i = 0; i < size; ++i) {
+            tmp[i] += y[i];
+            activated[i] = leaky(tmp[i], 0.1f);
+        }
+        for (int t = 0; t < n; t += ROWS) {
+            int end = t+ROWS < n ? t+ROWS : n;
+            convolve(second, tile, activated, n, c, c, kernel, (j+1)*(j+2), t, end);
+            for (int i = t*c; i < end*c; ++i) {
+                float branch = tile[i-t*c] + tmp[i];
+                sum[i] = j ? sum[i] + branch : branch;
             }
         }
-        convolve(second, sum, tmp, n, c, c, kernel, (j+1)*(j+2), 1);
     }
     for (int i = 0; i < size; ++i) sum[i] = leaky(sum[i]/3.0f, slope);
 }
@@ -187,10 +193,13 @@ static int valid_weights(const TxWeights *l) {
     return 1;
 }
 
-int tx_decode_stream(const TxWeights *l, const float *latent, int frames,
+int tx_decode_stream(const TxModel *model, const float *latent, int frames,
                      TxPcmEmitter emit, void *user) {
-    if (!latent || !emit || frames < 1 || frames > INT32_MAX/HOP ||
-        (size_t)frames > SIZE_MAX/sizeof(float)/HOP || !valid_weights(l)) return -1;
+    if (!model || !latent || !emit || frames < 1 || frames > INT32_MAX/HOP ||
+        (size_t)frames > SIZE_MAX/sizeof(float)/HOP) return -1;
+    const int H = model->channels;
+    const TxWeights *l = model->decoder;
+    if ((H != TX_CHANNELS_16K && H != TX_CHANNELS_22K) || !valid_weights(l)) return -1;
     for (int i = 0; i < H*frames; ++i)
         if (!__builtin_isfinite(latent[i])) return -1;
     /* The last stage has (64 * BLOCK + 2 * 13) * 4 rows at most, fitting
@@ -211,8 +220,8 @@ int tx_decode_stream(const TxWeights *l, const float *latent, int frames,
         int begin = left > FLOW_CONTEXT ? left-FLOW_CONTEXT : 0;
         int limit = right+FLOW_CONTEXT < frames ? right+FLOW_CONTEXT : frames;
         float *x = work, *y = x+capacity, *tmp = y+capacity, *sum = tmp+capacity;
-        flow(l, y, latent+begin, frames, limit-begin);
-        convolve(l+173, x, y, limit-begin, H, 256, 7, 1, 0);
+        flow(l, y, latent+begin, frames, limit-begin, H);
+        convolve(l+173, x, y, limit-begin, H, 256, 7, 1, 0, limit-begin);
         int n = right-left;
         for (int i = 0; i < n*256; ++i) x[i] = leaky(x[(left-begin)*256+i], 0.1f);
         int before = start-left, after = right-end, offset = 0;
@@ -253,6 +262,71 @@ int tx_decode_stream(const TxWeights *l, const float *latent, int frames,
     return result;
 }
 
+typedef struct {
+    const TxBlendPlan *plan;
+    TxPcmEmitter emit;
+    void *user;
+    float *left;
+    int edit, sample;
+} Blender;
+
+/* A decoder block can start or end anywhere within either PAD or the
+ * temporary comma. Buffer only the left half of the current overlap. */
+static int blend_pcm(void *user, const float *pcm, int count) {
+    Blender *b = user;
+    while (count > 0) {
+        if (b->edit == b->plan->count) return b->emit(b->user, pcm, count);
+        const TxBlend *edit = &b->plan->edits[b->edit];
+        int left = edit->start * HOP, overlap = edit->overlap * HOP;
+        int right = left + overlap + edit->comma * HOP;
+        int pos = b->sample;
+        int end = pos < left ? left : pos < left+overlap ? left+overlap :
+                  pos < right ? right : right+overlap;
+        int take = count < end-pos ? count : end-pos;
+        const float *out = NULL;
+        if (pos < left) {
+            out = pcm;
+        } else if (pos < left + overlap) {
+            memcpy(b->left + (pos-left), pcm, (size_t)take*sizeof(float));
+        } else if (pos >= right) {
+            float *mixed = b->left + (pos-right);
+            for (int i = 0; i < take; ++i) mixed[i] = .5f*(mixed[i] + pcm[i]);
+            out = mixed;
+            if (pos + take == right + overlap) ++b->edit;
+        }
+        if (out) {
+            int rc = b->emit(b->user, out, take);
+            if (rc) return rc;
+        }
+        b->sample += take;
+        pcm += take;
+        count -= take;
+    }
+    return 0;
+}
+
+int tx_decode_blended(const TxModel *model, const float *latent, int frames,
+                      const TxBlendPlan *plan, TxPcmEmitter emit, void *user) {
+    if (!plan || !plan->count) return tx_decode_stream(model, latent, frames, emit, user);
+    if (!emit || frames < 1 || frames > INT32_MAX/HOP ||
+        (size_t)frames > SIZE_MAX/sizeof(float)/HOP ||
+        plan->count < 0 || plan->count > TX_MAX_REPAIRS) return -1;
+    int last = 0, longest = 0;
+    for (int i = 0; i < plan->count; ++i) {
+        const TxBlend *e = &plan->edits[i];
+        if (e->start < last || e->overlap < 1 || e->comma < 1 ||
+            (int64_t)e->start + 2LL*e->overlap + e->comma > frames) return -1;
+        last = e->start + 2*e->overlap + e->comma;
+        if (longest < e->overlap) longest = e->overlap;
+    }
+    float *left = malloc((size_t)longest*HOP*sizeof(float));
+    if (!left) return -1;
+    Blender state = {plan, emit, user, left, 0, 0};
+    int rc = tx_decode_stream(model, latent, frames, blend_pcm, &state);
+    free(left);
+    return rc;
+}
+
 static int copy_pcm(void *arg, const float *samples, int count) {
     float **pcm = arg;
     memcpy(*pcm, samples, count * sizeof(float));
@@ -260,7 +334,7 @@ static int copy_pcm(void *arg, const float *samples, int count) {
     return 0;
 }
 
-int tx_decode(const TxWeights *layers, const float *latent, int nframes, float *pcm) {
+int tx_decode(const TxModel *model, const float *latent, int nframes, float *pcm) {
     if (!pcm) return -1;
-    return tx_decode_stream(layers, latent, nframes, copy_pcm, &pcm);
+    return tx_decode_stream(model, latent, nframes, copy_pcm, &pcm);
 }

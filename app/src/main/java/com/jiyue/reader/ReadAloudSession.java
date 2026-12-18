@@ -16,6 +16,8 @@ final class ReadAloudSession {
         void setSpeed(float speed);
         /** True when the active audio can be retimed in place. */
         default boolean changeSpeed(float speed) { return false; }
+        /** Position within the last submission, solely for restarting audio after a speed change. */
+        default int restartOffset(String utteranceId) { return 0; }
         boolean speak(String text, String utteranceId);
         default void prepareNext(String text) {}
         void stop();
@@ -132,7 +134,7 @@ final class ReadAloudSession {
         int previous = sentenceIndex;
         while (sentenceIndex + 1 < batch.sentences.size()
                 && position >= rangeStart + sentence.length() + 1) {
-            rangeStart += sentence.length() + 1; // single newline in the synthesis copy
+            rangeStart += sentence.length() + 1; // JOIN and newline each occupy one UTF-16 unit
             SpeechSegmenter.Segment current = batch.sentences.get(++sentenceIndex);
             offset = current.start;
             sentence = current.text;
@@ -145,9 +147,21 @@ final class ReadAloudSession {
 
     void restartUtterance(String id) {
         if (id == null || !id.equals(utteranceId)) return;
+        int from = rangeStart;
+        if (voice.builtIn() && JiyueVoiceData.tencent(voice.sid)) {
+            // Keep rangeStart at the logical sentence boundary for highlights,
+            // bookmarks and JOIN offsets. Only the resubmitted suffix moves.
+            from = Math.max(rangeStart, submittedFrom);
+            int relative = speech.restartOffset(id);
+            if (relative > 0 && relative < rangeStart + sentence.length() - submittedFrom) {
+                int candidate = submittedFrom + relative;
+                if (candidate > from && !Character.isLowSurrogate(batch.text.charAt(candidate)))
+                    from = candidate;
+            }
+        }
         utteranceId = null;
         speech.stop();
-        submitUtterance();
+        submitUtterance(from);
     }
 
     void pause() {
@@ -350,7 +364,7 @@ final class ReadAloudSession {
 
     private SpeechSegmenter.Segment segmentAt(int at) {
         int start = at < anchor ? 0 : anchor;
-        return SpeechSegmenter.firstAtOrAfter(chapterPart(at), start, at, voice.segmentLength());
+        return SpeechSegmenter.firstAtOrAfter(chapterPart(at), start, at, voice);
     }
 
     private SpeechSegmenter.Batch batchAt(SpeechSegmenter.Segment first) {
@@ -411,11 +425,11 @@ final class ReadAloudSession {
         sentence = segment.text;
         chapterTitle = titles.get(chapter);
         rangeStart = 0;
-        submitUtterance();
+        submitUtterance(0);
     }
 
-    private void submitUtterance() {
-        submittedFrom = rangeStart;
+    private void submitUtterance(int from) {
+        submittedFrom = from;
         ++generation;
         String id = "ra:" + instanceId + ":" + (++speechCounter) + ":" + generation;
         utteranceId = id;

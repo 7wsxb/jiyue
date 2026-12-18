@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from catalog import DEFAULT_ROOT
+from tx_f0 import correct_initials
 from voiceai_text import tokenize
 
 
@@ -99,7 +100,8 @@ def path_attention(profile, mean, log_scale, log_duration, speed=1.0, *, max_fra
     if not np.isfinite(effective_speed) or effective_speed <= 0:
         raise ValueError("invalid speed")
     with np.errstate(over="ignore"):
-        durations = np.maximum(1, np.ceil(np.exp(log_duration.astype(np.float64)) / effective_speed))
+        scale = 1.0 / float(effective_speed)
+        durations = np.maximum(1, np.ceil(np.exp(log_duration.astype(np.float64)) * scale))
     if not 0 < durations.sum() <= min(max_frames, np.iinfo(np.int32).max):
         raise ValueError("predicted clause exceeds frame budget")
     durations = durations.astype(np.int32)
@@ -114,10 +116,11 @@ def path_attention(profile, mean, log_scale, log_duration, speed=1.0, *, max_fra
     return latent, durations
 
 
-def infer(profile, tokens, encdp, flowdec, speed=1.0):
+def infer(profile, tokens, encdp, flowdec, speed=1.0, *, f0_backend=None):
     """Connect two separately supplied graph callables (0x66ffdc..0x6700fc).
 
-    No model implementation or synthesized fallback is assumed here.
+    Supply the analysis and resynthesis routines documented by correct_initials
+    to apply the group-level F0 correction. By default return raw graph PCM.
     """
     ids, noise = encoder_inputs(profile, tokens)
     outputs = encdp(ids, noise)
@@ -135,6 +138,8 @@ def infer(profile, tokens, encdp, flowdec, speed=1.0):
     pcm = np.asarray(flowdec(latent), dtype=np.float32).ravel()
     if pcm.size != latent.shape[1] * profile.hop_length or not np.isfinite(pcm).all():
         raise ValueError("invalid flowdec PCM")
+    if f0_backend is not None:
+        pcm = correct_initials(profile, ids, durations, pcm, f0_backend)
     return pcm, durations
 
 
@@ -165,7 +170,10 @@ def relative_embeddings(x, *, inverse=False):
 
 def inverse_spline(parameters, values):
     """PiecewiseRationalQuadraticTransform, 10 bins, identity tails (0x67367c)."""
-    params, y = np.asarray(parameters, np.float64), np.asarray(values, np.float64)
+    # Graph tensors are float32. Keep float64 for analytical forward/inverse
+    # checks where callers supply explicit double-precision knots.
+    dtype = np.result_type(np.asarray(parameters), np.asarray(values), np.float32)
+    params, y = np.asarray(parameters, dtype), np.asarray(values, dtype)
     if (y.ndim != 1 or params.shape != (y.size, 29)
             or not np.isfinite(y).all() or not np.isfinite(params).all()):
         raise ValueError("invalid spline tensors")
@@ -176,14 +184,20 @@ def inverse_spline(parameters, values):
         return result.astype(np.float32)
 
     def knots(logits):
-        scores = np.exp((logits - logits.max(axis=1, keepdims=True)) / np.sqrt(192))
-        widths = .001 + .99 * scores / scores.sum(axis=1, keepdims=True)
+        # The SDK rounds each scaled logit before finding the maximum. Its
+        # two sums are sequential, unlike NumPy's pairwise reduction.
+        scaled = logits * dtype.type(1 / np.sqrt(192.0))
+        scores = np.exp(scaled - scaled.max(axis=1, keepdims=True), dtype=np.float64).astype(dtype)
+        norm = np.cumsum(scores, axis=1)[:, -1:]
+        widths = .001 + .99 * (scores / norm)
         cumulative = np.pad(np.cumsum(widths, axis=1), ((0, 0), (1, 0)))
         cumulative[:, -1] = 1
         return 10 * cumulative - 5
 
     xk, yk = knots(params[:, :10]), knots(params[:, 10:20])
-    slopes = np.pad(.001 + np.logaddexp(0, params[:, 20:]), ((0, 0), (1, 1)), constant_values=1)
+    logits = np.pad(params[:, 20:], ((0, 0), (1, 1)), constant_values=.5397424697875977)
+    exps = np.exp(-np.abs(logits), dtype=np.float64).astype(dtype)
+    slopes = .001 + (np.maximum(logits, 0) + np.log(1 + exps, dtype=np.float64).astype(dtype))
     row = np.arange(y.size)
     k = (y[:, None] >= yk[:, 1:-1]).sum(axis=1)
     width = xk[row, k + 1] - xk[row, k]
@@ -191,8 +205,9 @@ def inverse_spline(parameters, values):
     delta = height / width
     d0, d1 = slopes[row, k], slopes[row, k + 1]
     dy = y - yk[row, k]
-    b = height * d0 - dy * (d0 + d1 - 2 * delta)
-    a = height * delta - b
+    term = dy * (d0 + d1 - 2 * delta)
+    a = height * (delta - d0) + term
+    b = height * d0 - term
     c = -delta * dy
     theta = 2 * c / (-b - np.sqrt(np.maximum(0, b * b - 4 * a * c)))
     result[inside] = xk[row, k] + width * theta

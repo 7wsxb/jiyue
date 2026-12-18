@@ -68,7 +68,7 @@ public final class JiyueAssetsTest {
             for (int sid : new int[] {0, 3, 8}) {
                 ReadingVoice voice = ReadingVoice.local(sid);
                 SpeechSegmenter.Batch batch = new SpeechSegmenter.Batch(chapter,
-                        SpeechSegmenter.firstAtOrAfter(chapter, 0, voice.segmentLength()), voice);
+                        SpeechSegmenter.firstAtOrAfter(chapter, 0, 0, voice), voice);
                 assertEquals("他说：“好！”\n🌙天色暗了……\n价钱是12.50元。", batch.text);
                 Set<Integer> starts = new HashSet<>();
                 assertTrue(model.generate(batch.text, sid, 1f, (pcm, begin, end) -> {
@@ -80,6 +80,67 @@ public final class JiyueAssetsTest {
                 for (SpeechSegmenter.Segment segment : batch.sentences) {
                     assertTrue(voice.label() + " " + segment.text, starts.contains(batch.text.indexOf(segment.text)));
                 }
+            }
+        } finally {
+            model.release();
+        }
+    }
+
+    @Test public void tencentRateMatchesPreviewAndJoinedPcmForEachVariant() throws Exception {
+        AssetManager assets = RuntimeEnvironment.getApplication().getAssets();
+        String text = "雨停了。" + SpeechSegmenter.JOIN + "出发吧。";
+        for (int rate : new int[]{16000, 22050}) {
+            JiyueSpeech.NativeModel model = new JiyueSpeech.NativeModel(assets, () -> rate);
+            try {
+                assertEquals(16000, model.sampleRate(0));
+                assertEquals(16000, model.sampleRate(3));
+                for (int sid : new int[]{8, 9}) {
+                    assertEquals(rate, model.sampleRate(sid));
+                    try (AssetFileDescriptor fd = assets.openFd(JiyueVoiceData.preview(sid, rate));
+                         InputStream input = fd.createInputStream()) {
+                        byte[] header = new byte[44];
+                        assertEquals(44, input.read(header));
+                        assertEquals(rate, ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).getInt(24));
+                    }
+                    Set<Integer> starts = new HashSet<>();
+                    assertTrue(model.generate(text, sid, 1.25f, (pcm, begin, end) -> {
+                        assertEquals(begin == 0 ? 4 : 9, end);
+                        starts.add(begin);
+                        return true;
+                    }));
+                    assertEquals(2, starts.size());
+                    assertTrue(starts.contains(0) && starts.contains(5));
+                }
+            } finally {
+                model.release();
+            }
+        }
+    }
+
+    @Test public void sogouNativePacketsMatchArm64ForAllFiveVoices() throws Exception {
+        // Full native_read PCM16 sequences from the five original backends at 1x.
+        int[] packets = {18, 17, 18, 19, 17};
+        long[] checksums = {0x61976f6aL, 0xec9b7369L, 0x7ee4b2efL, 0x74735a57L, 0x4297d944L};
+        String text = "今天天气很好，我们一起去公园散步。";
+        JiyueSpeech.NativeModel model = new JiyueSpeech.NativeModel(
+                RuntimeEnvironment.getApplication().getAssets());
+        try {
+            for (int i = 0; i < packets.length; i++) {
+                CRC32 crc = new CRC32();
+                int[] count = {0};
+                assertTrue(model.generate(text, i + 3, 1f, (pcm, begin, end) -> {
+                    assertEquals(0, begin);
+                    assertEquals(text.length(), end);
+                    assertEquals(3200, pcm.length);
+                    count[0]++;
+                    for (short sample : pcm) {
+                        crc.update(sample);
+                        crc.update(sample >> 8);
+                    }
+                    return true;
+                }));
+                assertEquals(packets[i], count[0]);
+                assertEquals(checksums[i], crc.getValue());
             }
         } finally {
             model.release();

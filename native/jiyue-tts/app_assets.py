@@ -22,8 +22,15 @@ TABLES = ("sg_dictionary.h", "sg_offsets.h", "tx_offsets.h", "tx_tables.inc",
 TABLE_ARCHIVE = HERE / "runtime-tables.zip"
 
 
-def expected_files():
+def variants():
     for sid, (number, name) in enumerate(VOICES):
+        yield number, name, f"{sid}.wav", 16000
+        if name.endswith(".jyt"):
+            yield number, Path(name).stem + "_22k.jyt", f"{sid}_22k.wav", 22050
+
+
+def expected_files():
+    for number, name, preview, rate in variants():
         data = (BUILD / "models" / name).read_bytes()
         magic, voice, size, crc = struct.unpack_from("<4sIII", data)
         if (magic != (Path(name).suffix[1:].upper() + "1").encode() or voice != number
@@ -31,13 +38,13 @@ def expected_files():
             raise ValueError(f"Invalid model for {name}")
         yield ASSETS / "jiyue-tts" / name, data
         pcm = (BUILD / "pcm" / (Path(name).stem + ".pcm")).read_bytes()
-        if len(pcm) < 32000 or len(pcm) % 2 or not any(pcm):
+        if len(pcm) < rate * 2 or len(pcm) % 2 or not any(pcm):
             raise ValueError(f"Invalid JNI preview for {name}")
         buf = BytesIO()
         with wave.open(buf, "wb") as clip:
-            clip.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            clip.setparams((1, 2, rate, 0, "NONE", "not compressed"))
             clip.writeframes(pcm)
-        yield ASSETS / "voice-previews" / f"{sid}.wav", buf.getvalue()
+        yield ASSETS / "voice-previews" / preview, buf.getvalue()
     for name in ("cmudict-LICENSE.txt", "pypinyin-LICENSE.txt"):
         yield ASSETS / "licenses" / name, (BUILD / name).read_bytes()
 
@@ -62,7 +69,7 @@ def sync(write):
     for path, data in files:
         if path.read_bytes() != data:
             raise ValueError(f"Stale reader input: {path}")
-    print("Verified 10 models, 10 PCM previews, lookup tables and licenses.")
+    print("Verified 12 models, 12 PCM previews, lookup tables and licenses.")
 
 
 def verify_apk(apk, native_dir, offline=False):
@@ -79,8 +86,8 @@ def verify_apk(apk, native_dir, offline=False):
             lib = "libjiyue_tts.so"
             if archive.read(f"lib/{abi}/{lib}") != (native_dir / abi / lib).read_bytes():
                 raise ValueError(f"Unverified native library in APK: {abi}")
-        expected = {f"assets/jiyue-tts/{name}" for _, name in VOICES}
-        expected.update(f"assets/voice-previews/{sid}.wav" for sid in range(len(VOICES)))
+        expected = {f"assets/jiyue-tts/{name}" for _, name, _, _ in variants()}
+        expected.update(f"assets/voice-previews/{preview}" for _, _, preview, _ in variants())
         if expected != {n for n in names if n.startswith(("assets/voice-previews/", "assets/jiyue-tts/"))}:
             raise ValueError("Unexpected model or preview files")
         for name in expected:
@@ -94,7 +101,7 @@ def verify_apk(apk, native_dir, offline=False):
         network = any("android.permission.INTERNET".encode(enc) in manifest for enc in ("utf-8", "utf-16-le"))
         if network == offline:
             raise ValueError("Incorrect network permission for this build")
-    print(f"Verified 10 model/preview pairs and 4 native ABIs in {apk}")
+    print(f"Verified 12 model/preview pairs and 4 native ABIs in {apk}")
 
 
 if __name__ == "__main__":

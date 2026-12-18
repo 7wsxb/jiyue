@@ -34,12 +34,15 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.lang.reflect.Modifier;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -147,7 +150,7 @@ public class ReadAloudServiceTest {
         assertEquals(0, manager.getActiveNotifications().length);
     }
 
-    @Test public void previewPlaysImmediatelyAndReplacesPreviousClipWithoutStartingTts() {
+    @Test public void previewReplacesPreviousClipWithoutStartingTts() throws Exception {
         controller = Robolectric.buildService(ReadAloudService.class).create();
         service = controller.get();
         ShadowMediaPlayer.setMediaInfoProvider(source -> new ShadowMediaPlayer.MediaInfo(7000, 0));
@@ -157,9 +160,12 @@ public class ReadAloudServiceTest {
         MediaPlayer first = ReflectionHelpers.getField(service, "preview");
         assertTrue(first.isPlaying());
         service.previewVoice(ReadingVoice.local(9), () -> completed.add(9));
-        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        await(() -> {
+            MediaPlayer player = ReflectionHelpers.getField(service, "preview");
+            return player != null && player.isPlaying();
+        });
         MediaPlayer second = ReflectionHelpers.getField(service, "preview");
-        assertTrue(second.isPlaying());
+        assertNotSame(first, second);
         assertEquals(Collections.singletonList(0), completed);
         Shadows.shadowOf(second).invokeCompletionListener();
         assertEquals(java.util.Arrays.asList(0, 9), completed);
@@ -168,9 +174,24 @@ public class ReadAloudServiceTest {
         assertEquals(ReadingVoice.SYSTEM, ReadAloudPreferences.selectedVoice(app));
     }
 
+    @Test public void stoppedTencentPreviewDoesNotStartAfterTheWorkerReturns() throws Exception {
+        controller = Robolectric.buildService(ReadAloudService.class).create();
+        service = controller.get();
+        ShadowMediaPlayer.setMediaInfoProvider(source -> new ShadowMediaPlayer.MediaInfo(7000, 0));
+        List<Integer> completed = new ArrayList<>();
+        service.previewVoice(ReadingVoice.local(8), () -> completed.add(8));
+        service.stopPreview();
+        // Drain the serial worker before running its posted callbacks on the main thread.
+        ExecutorService worker = ReflectionHelpers.getField(service, "worker");
+        worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertNull(ReflectionHelpers.getField(service, "preview"));
+        assertEquals(Collections.singletonList(8), completed);
+    }
+
     @Test public void embeddedReadingResumesWithSelectedVoiceAndSpeedWithoutSystemTts() throws Exception {
         storeChapter("第一句。第二句！\n\n第三句。");
-        String batch = "第一句。\n第二句！";
+        String batch = "第一句。" + SpeechSegmenter.JOIN + "第二句！";
         ReadAloudPreferences.saveSelectedVoice(app, ReadingVoice.local(0));
         controller = Robolectric.buildService(ReadAloudService.class).create();
         service = controller.get();
@@ -180,13 +201,13 @@ public class ReadAloudServiceTest {
                 generated.add(text + sid + "/" + rate);
                 if (text.equals(batch)) {
                     return sink.onPcm(new short[] { 100 }, 0, 4)
-                            && sink.onPcm(new short[] { 200 }, 5, text.length());
+                            && sink.onPcm(new short[] { 200, 201 }, 5, text.length());
                 }
                 return sink.onPcm(new short[] { 100, 200 }, 0, text.length());
             }
             @Override public void release() {}
         };
-        AtomicBoolean hold = new AtomicBoolean(true);
+        AtomicInteger headLimit = new AtomicInteger(1);
         List<Float> liveSpeeds = new CopyOnWriteArrayList<>();
         SpeechPcmPlayer player = new SpeechPcmPlayer(rate -> new SpeechPcmPlayer.Output() {
             boolean started;
@@ -198,7 +219,7 @@ public class ReadAloudServiceTest {
                 if (factor == 2f) throw new SpeechPcmPlayer.SpeedRejected(new IllegalArgumentException());
                 liveSpeeds.add(factor);
             }
-            @Override public long played() { return !started ? 0 : Math.min(written, hold.get() ? 1 : 2); }
+            @Override public long played() { return !started ? 0 : Math.min(written, headLimit.get()); }
             @Override public void close(boolean discard) {}
         });
         ReflectionHelpers.setField(service, "localSpeech",
@@ -221,12 +242,18 @@ public class ReadAloudServiceTest {
         assertEquals("第一句。", states.get(states.size() - 1).sentence);
         service.pauseListening();
         service.selectVoice(ReadingVoice.local(9));
-        service.setSpeed(1.5f);
+        service.setSpeed(.75f);
         assertEquals(ReadAloudState.Phase.PAUSED, states.get(states.size() - 1).phase);
-        hold.set(false);
+        assertFalse(liveSpeeds.contains(.75f));
+        headLimit.set(2);
         service.resumeListening();
+        await(() -> liveSpeeds.contains(.75f) && states.get(states.size() - 1).offset == 4);
+        assertTrue(generated.contains(batch + "9/1.0"));
+        // One of two frames in the second span has played. Only its suffix is regenerated.
+        service.setSpeed(1.5f);
         await(() -> states.get(states.size() - 1).phase == ReadAloudState.Phase.FINISHED);
-        assertEquals(batch + "9/1.5", generated.get(generated.size() - 2));
+        assertFalse(liveSpeeds.contains(1.5f));
+        assertEquals("句！9/1.5", generated.get(generated.size() - 2));
         assertEquals("第三句。9/1.5", generated.get(generated.size() - 1));
         assertTrue(states.stream().anyMatch(s -> s.phase == ReadAloudState.Phase.PLAYING
                 && s.offset == 4 && s.sentence.equals("第二句！")));

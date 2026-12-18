@@ -128,6 +128,56 @@ static const char *date(Output *buf, const Number *year) {
     return day.end;
 }
 
+static int colon(const char *p) {
+    return *p == ':' ? 1 : starts(p, "：") || starts(p, "∶") ? 3 : 0;
+}
+
+/* Sogou dict.dat's "format time" distinguishes whole hours, zero minutes
+ * and zero seconds. Require two-digit minutes/seconds to avoid reading
+ * ordinary scores such as 3:2 as clocks without a context classifier. */
+static const char *clock_time(Output *buf, const Number *hour) {
+    int sep = colon(hour->end);
+    if (!sep || hour->count > 2 || value(hour) > 24) return NULL;
+    Number minutes = scan(hour->end + sep, 0);
+    if (minutes.count != 2 || value(&minutes) > 59) return NULL;
+    const char *end = minutes.end;
+    Number seconds = {0};
+    sep = colon(end);
+    if (sep && digit(end + sep) >= 0) {
+        seconds = scan(end + sep, 0);
+        if (seconds.count != 2 || value(&seconds) > 59) return NULL;
+        end = seconds.end;
+        sep = colon(end);
+        if (sep && digit(end + sep) >= 0) return NULL;
+    }
+    int h = value(hour), m = value(&minutes), s = value(&seconds);
+    if (h == 24 && (m || s)) return NULL;
+
+    const char *tag = end;
+    while (*tag == ' ' || *tag == '\t') ++tag;
+    int am = *tag == 'A' || *tag == 'a', pm = *tag == 'P' || *tag == 'p';
+    int tagged = (am || pm) && (tag[1] == 'M' || tag[1] == 'm')
+                 && !(tag[2] >= 'a' && tag[2] <= 'z') && !(tag[2] >= 'A' && tag[2] <= 'Z');
+    if (tagged) {
+        if (h < 1 || h > 12) return NULL;
+        put(buf, am ? "上午" : "下午");
+        end = tag + 2;
+    }
+    if (h == 2) put(buf, "两");
+    else cardinal(buf, hour, 1);
+    put(buf, "点");
+    if (m) {
+        cardinal(buf, &minutes, 0);
+        put(buf, "分");
+    } else if (s) put(buf, "过");
+    else if (tagged) put(buf, "整");
+    if (s) {
+        cardinal(buf, &seconds, !m);
+        put(buf, "秒");
+    }
+    return end;
+}
+
 static void yuan(Output *buf, const Number *whole, const Number *fraction) {
     int jiao = fraction->count ? fraction->d[0] : 0;
     int fen = fraction->count == 2 ? fraction->d[1] : 0;
@@ -150,12 +200,13 @@ static void yuan(Output *buf, const Number *whole, const Number *fraction) {
     }
 }
 
-static const char *number(Output *buf, const char *p, int currency) {
+static const char *number(Output *buf, const char *p, int currency, int allow_time, int durian) {
     Number whole = scan(p, 1);
     p = whole.end;
     if (!currency) {
         const char *after = date(buf, &whole);
         if (after) return after;
+        if (allow_time && (after = clock_time(buf, &whole))) return after;
         if (whole.count == 4 && starts(p, "年")) {
             spell(buf, &whole);
             return p;
@@ -168,7 +219,10 @@ static const char *number(Output *buf, const char *p, int currency) {
     if (percent) put(buf, "百分之");
     int suffix = starts(p, "元");
     int magnitude = starts(p, "万") || starts(p, "亿");
-    if (!percent && !magnitude && (currency || suffix) && fraction.count <= 2) {
+    /* DurIAN reads a decimal with a 元 suffix literally, including trailing
+     * zeroes. A preceding currency sign introduces the currency name. */
+    if (durian && currency) put(buf, "人民币");
+    if (!durian && !percent && !magnitude && (currency || suffix) && fraction.count <= 2) {
         yuan(buf, &whole, &fraction);
         return p + (suffix ? 3 : 0);
     }
@@ -181,6 +235,11 @@ static const char *number(Output *buf, const char *p, int currency) {
     }
     if (fraction.count) {
         put(buf, "点");
+        if (durian && currency)
+            while (fraction.count > 1 && fraction.count <= 12 && fraction.d[fraction.count - 1] == 0) {
+                --fraction.count;
+                do --fraction.end; while (((unsigned char)*fraction.end & 0xc0) == 0x80);
+            }
         spell(buf, &fraction);
     }
     if (currency && magnitude) {
@@ -192,7 +251,7 @@ static const char *number(Output *buf, const char *p, int currency) {
     return p + percent;
 }
 
-int sg_normalize(const char *text, char *out, int capacity) {
+static int normalize(const char *text, char *out, int capacity, int durian) {
     if (!text || !out || capacity <= 0) return -1;
     Output buf = {out, 0, capacity, 0};
     int after_number = 0;
@@ -203,8 +262,12 @@ int sg_normalize(const char *text, char *out, int capacity) {
         q += currency;
         if (digit(q) >= 0) {
             if (sign) put(&buf, sign == '-' ? "负" : "正");
-            p = number(&buf, q, currency);
+            p = number(&buf, q, currency, !sign && !after_number, durian);
             after_number = 1;
+        } else if (after_number && colon(p) && digit(p + colon(p)) >= 0) {
+            /* A rejected time must not be reinterpreted from its middle. */
+            int width = colon(p);
+            while (width--) put_byte(&buf, *p++);
         } else {
             put_byte(&buf, *p++);
             after_number = 0;
@@ -212,4 +275,12 @@ int sg_normalize(const char *text, char *out, int capacity) {
     }
     out[buf.failed ? 0 : buf.used] = 0;
     return buf.failed ? -1 : buf.used;
+}
+
+int sg_normalize(const char *text, char *out, int capacity) {
+    return normalize(text, out, capacity, 0);
+}
+
+int sg_normalize_durian(const char *text, char *out, int capacity) {
+    return normalize(text, out, capacity, 1);
 }

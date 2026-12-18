@@ -142,6 +142,34 @@ class NativeFeatureTest(unittest.TestCase):
                 expected = duration_features(*phones_for_text(text))
                 np.testing.assert_array_equal(self.labels(text.encode()), expected)
 
+    def test_dictionary_group_boundaries(self):
+        for text, expected in (
+                ("去重庆银行呀", [0, 0, 2, 0, 4, 10]), ("听一会儿呀", [0, 0, 0, 4, 10]),
+                ("一会儿啊啊啊", [0, 0, 2, 0, 4, 10]),
+                ("有中国特色的社会主义呀", [0] * 9 + [4, 10]),
+                ("啊啊啊啊啊啊", [0, 2, 0, 4, 0, 10]),
+                ("啊重庆，银行啊", [0, 0, 8, 0, 2, 10]),
+                ("你好你好，嗯", [0, 2, 0, 8, 10])):
+            with self.subTest(text=text):
+                phones, breaks = phones_for_text(text)
+                finals = [b for (phone, _), b in zip(phones, breaks) if phone >= 75]
+                self.assertEqual(finals, expected)
+                self.assertEqual(phones.count((49, 0)), text.count("，"))
+                np.testing.assert_array_equal(self.labels(text.encode()), duration_features(phones, breaks))
+
+        # A marker immediately after a four-syllable phrase still adds one SP.
+        plain = self.labels("听一会儿去重庆".encode())
+        marked = self.labels("听一会儿\x1d去重庆".encode())
+        self.assertEqual(len(marked), len(plain) + 1)
+
+    def test_lexical_hints_change_features_without_a_pause_phone(self):
+        text = "雪\x1b终于\x1d停了，远处\x1b响起钟声。"
+        phones, breaks = phones_for_text(text)
+        self.assertEqual(phones.count((49, 0)), 2)
+        finals = [b for (p, _), b in zip(phones, breaks) if p >= 75]
+        self.assertEqual(finals, [2, 0, 4, 0, 8, 0, 2, 0, 0, 0, 10])
+        np.testing.assert_array_equal(self.labels(text.encode()), duration_features(phones, breaks))
+
     def test_rejection_and_limits(self):
         for text in [b"", b" \t\n", "……，。".encode()]:
             self.assertEqual(self.labels(text), 0)

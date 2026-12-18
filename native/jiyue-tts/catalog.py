@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 
@@ -76,8 +77,33 @@ def generate(root, engines=ENGINES):
     return "\n".join(lines + ["static const JyVoice catalog[] = {", *voices, "};", ""])
 
 
+def check_playback(root):
+    """Match stable Android slots to the offline profiles, regardless of UI order."""
+    path = HERE.parents[1] / "app/src/main/java/com/jiyue/reader/JiyueVoiceData.java"
+    java = path.read_text(encoding="utf-8")
+
+    def values(name):
+        match = re.search(r"\b" + name + r"\s*=\s*\{([^}]+)\}", java)
+        if not match:
+            raise ValueError(f"Missing playback metadata: {name}")
+        return [item.strip().rstrip("f") for item in match[1].split(",")]
+
+    ids = list(map(int, values("IDS")))
+    levels = list(map(float, values("LOUDNESS")))
+    profiles = {}
+    for _, vendor, filename, _ in ENGINES:
+        config = json.loads((root / vendor / filename).read_text(encoding="utf-8"))
+        for speaker in config["speakers"]:
+            if speaker["online"] is False:
+                profiles[speaker["type"]] = (speaker["loudness"], speaker["speed"])
+    if (len(ids) != len(levels) or len(ids) != len(profiles)
+            or dict(zip(ids, zip(levels, [1.0] * len(ids)))) != profiles):
+        raise ValueError("Android voice loudness or baseline differs from offline profiles")
+
+
 def check_active(root):
     """Verify only the model sets compiled into the current Android library."""
+    check_playback(root)
     generated = generate(root, ACTIVE)
     recorded = OUTPUT.read_text(encoding="utf-8")
     split = "static const JyVoice catalog[] = {"
@@ -101,6 +127,7 @@ def main():
             return
         expected = generate(args.root.resolve()).encode("utf-8")
         if args.check:
+            check_playback(args.root.resolve())
             if OUTPUT.read_bytes() != expected:
                 raise ValueError("catalog.inc differs from the verified resource catalog")
         else:

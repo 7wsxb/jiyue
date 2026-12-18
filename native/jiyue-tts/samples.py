@@ -17,14 +17,17 @@ def main():
     voices = {"yunlong":"云龙", "guishu":"诡叔", "jialin":"嘉林", "linglan":"铃兰", "yaxin":"雅欣"}
     voices.update({"xiaoyan": "小燕", "xiaozhang": "小张", "yifei": "一菲"})
     voices.update({"shixiong": "师兄", "shimei": "师妹"})
+    if not custom or any(directory.glob("*_22k.pcm")):
+        voices.update({"shixiong_22k": "师兄-22050Hz", "shimei_22k": "师妹-22050Hz"})
     with ZipFile(output / "极阅听书-十音色.zip", "w", compression=ZIP_DEFLATED) as archive:
         for ident, name in voices.items():
+            rate = 22050 if ident.endswith("_22k") else 16000
             data = (directory / (ident + ".pcm")).read_bytes()
-            if len(data) % 2 or len(data) < 32000 or not any(data):
+            if len(data) % 2 or len(data) < rate * 2 or not any(data):
                 raise ValueError(f"invalid PCM for {ident}")
             path = directory / (name + ".wav")
             with wave.open(str(path), "wb") as wav:
-                wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                wav.setparams((1, 2, rate, 0, "NONE", "not compressed"))
                 wav.writeframes(data)
             archive.write(path, path.name)
 

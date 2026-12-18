@@ -51,41 +51,58 @@ static int english(struct utterance *u, const int *word, int length,
     return 0;
 }
 
-static int parse(const char *text, struct utterance *u) {
+static int parse(const char *text, struct utterance *u, uint8_t *pauses) {
     const unsigned char *cursor = (const unsigned char *)text;
     /* Each English reading can end with a separator in addition to phones. */
     int packed[SG_MAX_PHONES * 2];
-    int n = 1, size = 0, position = 0, pending = 0;
+    int n = 1, size = 0, position = 0, group_size = 0, pending = 0;
+    int word_hints = -1;
     u->phone[0] = XF_SIL;
     u->owner[0] = -1;
     u->edges[0] = 10;
     while (*cursor) {
+        if (*cursor == SG_WORD_BOUNDARY_MARKER) {
+            /* A lexical edge changes the position and context questions,
+             * without inserting a pause phone or restarting the clause. */
+            if (size && !pending) u->edges[size] = 2;
+            group_size = 0;
+            ++cursor;
+            continue;
+        }
+        const unsigned char *start = cursor;
         int pause = 0;
         int letter = (*cursor >= 'A' && *cursor <= 'Z') || (*cursor >= 'a' && *cursor <= 'z');
         int count = letter ? sg_english_word(&cursor, packed, SG_MAX_PHONES * 2)
                            : sg_mandarin_word(&cursor, packed, SG_MAX_PHONES, &pause);
         if (count < 0) return count;
         if (!count) {
+            if (*start != SG_GROUP_PAUSE_MARKER) word_hints = -1;
             if (pause > pending) pending = pause;
             continue;
         }
-        if (pending && position) {
+        if (pending && size) {
             if (n + 2 > SG_MAX_PHONES) return -2;
             u->edges[size] = (uint8_t)pending;
             u->phone[n] = XF_SP;
+            if (pauses && pending == SG_GROUP_PAUSE_STRENGTH) pauses[n] = 1;
             u->owner[n++] = size - 1;
-            position = 0;
+            position = group_size = 0;
         }
         pending = 0;
         if (letter) {
+            word_hints = -1;
             int start = 0;
             for (int k = 0; k < count; ++k) if (packed[k] < 0) {
                 int rc = english(u, packed + start, k - start, &n, &size, &position);
                 if (rc < 0) return rc;
                 start = k + 1;
             }
+            /* Preserve the existing cadence across English syllables. */
+            position %= 4;
+            group_size = position % 2;
             continue;
         }
+        if (word_hints < 0) word_hints = sg_has_word_hints(start);
         for (int k = 0; k < count; ++k) {
             unsigned raw = (unsigned)packed[k];
             unsigned initial = raw >> 16, final = (raw >> 8) & 255;
@@ -100,8 +117,16 @@ static int parse(const char *text, struct utterance *u) {
             u->phone[n] = xf_final[final];
             u->owner[n++] = size;
             u->tone[size++] = (int8_t)(raw & 255);
+            /* The dictionary fallback is for input without lexical hints.
+             * Never manufacture a second boundary inside a supplied word. */
             ++position;
-            u->edges[size] = position % 2 ? 0 : position % 4 ? 2 : 4;
+            ++group_size;
+            u->edges[size] = 0;
+            if (!word_hints && k + 1 == count && group_size >= 2) {
+                u->edges[size] = position >= 4 ? 4 : 2;
+                group_size = 0;
+                if (position >= 4) position = 0;
+            }
         }
     }
     if (!size) return 0;
@@ -230,18 +255,22 @@ static void encode(const struct utterance *u, int i, uint8_t *row) {
     }
 }
 
-int xf_labels_utf8(const char *text, uint8_t **binary) {
+int xf_labels_paused(const char *text, uint8_t **binary, uint8_t *pauses) {
     if (!binary) return -1;
     *binary = NULL;
     if (!text) return -1;
     struct utterance u;
-    int n = parse(text, &u);
+    int n = parse(text, &u, pauses);
     if (n <= 0) return n;
     uint8_t *result = calloc((size_t)n, XF_DIM);
     if (!result) return -3;
     for (int i = 0; i < n; ++i) encode(&u, i, result + i * XF_DIM);
     *binary = result;
     return n;
+}
+
+int xf_labels_utf8(const char *text, uint8_t **binary) {
+    return xf_labels_paused(text, binary, NULL);
 }
 
 void xf_frame_features(const int *counts, float state_scale, float phone_scale, float *out) {

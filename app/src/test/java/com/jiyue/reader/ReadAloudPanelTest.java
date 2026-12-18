@@ -298,6 +298,31 @@ public class ReadAloudPanelTest {
         assertEquals(null, text("继续听"));
     }
 
+    @Test public void speedSliderPreservesTenthsAndLegacyShortcuts() {
+        for (int i = 0; i <= 25; i++) {
+            float speed = (5 + i) / 10f;
+            ReadAloudPreferences.saveSpeed(activity, speed);
+            assertEquals(speed, ReadAloudPreferences.speed(activity), 0f);
+            assertEquals(i, ReadAloudPreferences.speedStep(speed));
+        }
+        assertEquals(.75f, ReadAloudPreferences.normalize(.75f), 0f);
+        assertEquals(1.25f, ReadAloudPreferences.normalize(1.25f), 0f);
+        assertEquals(1f, ReadAloudPreferences.normalize(Float.NaN), 0f);
+        ReadAloudPreferences.saveSpeed(activity, 1.7f);
+        panel.render(ReadAloudState.idle(1.7f), null, 0, "正文。", true, true);
+        click(text("语速 1.7×"));
+        ActionSheet sheet = (ActionSheet) ShadowDialog.getLatestDialog();
+        View root = sheet.getWindow().getDecorView();
+        SeekBar scale = (SeekBar)find(root, "调节朗读速度");
+        assertEquals(25, scale.getMax());
+        assertEquals(12, scale.getProgress());
+        scale.setProgress(25);
+        assertNotNull(find(root, "语速 3.0×"));
+        assertEquals(0f, actions.speed, 0f);
+        click(find(root, "1.25×"));
+        assertEquals(1.25f, actions.speed, 0f);
+    }
+
     @Test public void activePanelControlsPlaybackAndSpeed() {
         ReadAloudState playing = new ReadAloudState(ReadAloudState.Phase.PLAYING, book.id,
                 book.title, "第1章", "正在读的句子。", "", 0, 2, 3, 1f, false);

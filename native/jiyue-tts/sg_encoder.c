@@ -1,47 +1,97 @@
 /* Sogou graphs 0 and 1. The offline converter supplies dequantized OIK tensors. */
 #include "sg_internal.h"
 
-enum { WIDTH = 256, MAX_HIDDEN = 256 };
+/* Keep frame inputs reproducible before each int8 requantization. */
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize ("fp-contract=off")
+#endif
 
-/* Independent accumulators allow vectorization without fast-math. */
-static float dot_product(const float *a, const float *b, int size) {
-    float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+enum { WIDTH = 256 };
+
+/* Accumulate in channel/tap order. Interleave independent output channels
+ * rather than splitting a dot product, which changes the last few bits. */
+void sg_linear(const float *x, int in, float *y, int out, const float *bias, const float *w) {
     int i = 0;
-    for (; i + 3 < size; i += 4) {
-        s0 += a[i] * b[i];
-        s1 += a[i + 1] * b[i + 1];
-        s2 += a[i + 2] * b[i + 2];
-        s3 += a[i + 3] * b[i + 3];
+    for (; i + 3 < out; i += 4, w += 4 * in) {
+        float a = 0, b = 0, c = 0, d = 0;
+        for (int j = 0; j < in; ++j) {
+            a = sg_mac(w[j], x[j], a);
+            b = sg_mac(w[in+j], x[j], b);
+            c = sg_mac(w[2*in+j], x[j], c);
+            d = sg_mac(w[3*in+j], x[j], d);
+        }
+        y[i] = a;
+        y[i+1] = b;
+        y[i+2] = c;
+        y[i+3] = d;
     }
-    float result = (s0 + s1) + (s2 + s3);
-    for (; i < size; ++i) result += a[i] * b[i];
-    return result;
+    for (; i < out; ++i, w += in) {
+        float sum = 0;
+        for (int j = 0; j < in; ++j) sum = sg_mac(w[j], x[j], sum);
+        y[i] = sum;
+    }
+    if (bias) for (i = 0; i < out; ++i) y[i] += bias[i];
 }
 
-static float sigmoid(float x) {
-    if (x < -80.f) return 0.f;
-    return 1.f / (1.f + expf(-x));
+/* evalite_sgemv 0xcffe4 through 0xd0060 uses four NEON accumulators.
+ * The recurrent width is 128, always an exact multiple of 16. */
+static float recurrent_dot(const float *w, const float *state) {
+    float v[16] = {0};
+    for (int j = 0; j < WIDTH / 2; j += 16)
+        for (int i = 0; i < 16; ++i)
+            v[i] = sg_mac(w[j+i], state[j+i], v[i]);
+    for (int i = 0; i < 4; ++i) v[i] = (v[i] + v[4+i]) + (v[8+i] + v[12+i]);
+    return v[0] + v[1] + v[2] + v[3];
 }
 
-void sg_gru(const float *wi, const float *wh, const float *bi, const float *bh,
-            const float *x, int n, int input, int hidden, int reverse, float *out, int stride) {
-    float state[MAX_HIDDEN] = {0};
-    float a[3 * MAX_HIDDEN], b[3 * MAX_HIDDEN];
-    if (hidden < 1 || hidden > MAX_HIDDEN || stride < hidden) return;
+/* The ARM64 DurIAN kernels at 0x23fb30 and 0x2406d8 evaluate exp(-abs(x))
+ * with an IEEE-754 exponent and a polynomial on the normalized mantissa.
+ * Rounding each instruction matters before the decoder requantizes state. */
+static float exp_neg_abs(float x) {
+    float scaled = 1065353216.f - (x < 0 ? -x : x) * 12102203.f;
+    uint32_t bits = scaled > 0 ? (uint32_t)scaled : 0;
+    uint32_t m = (bits & 0x7fffffu) | 0x3f800000u, e = bits & 0x7f800000u;
+    float t, power;
+    __builtin_memcpy(&t, &m, sizeof(t));
+    __builtin_memcpy(&power, &e, sizeof(power));
+    float p = .01355574746f * t - .00219061994f;
+    p = ((p * t + .16661714017f) * t + .31214672327f) * t + .50987100601f;
+    return p * power;
+}
+
+float sg_sigmoid(float x) {
+    float e = exp_neg_abs(x);
+    return (x > 0 ? 1.f : e) / (1.f + e);
+}
+
+void sg_gru_step(const float *a, const float *b, const float *bias,
+                 int hidden, float *state, float *out) {
+    for (int k = 0; k < hidden; ++k) {
+        int u = hidden + k, h = 2*hidden + k;
+        float r = sg_sigmoid(a[k] + b[k] + bias[k]);
+        float z = sg_sigmoid(a[u] + b[u] + bias[u]);
+        float x = a[h] + r * (b[h] + bias[h]);
+        float e = exp_neg_abs(x);
+        float magnitude = 2.f / (1.f + e * e);
+        float candidate = x > 0 ? magnitude - 1.f : 1.f - magnitude;
+        out[k] = state[k] = (candidate - z * candidate) + z * state[k];
+    }
+}
+
+static void encoder_gru(const float *wi, const float *wh, const float *bi, const float *bh,
+                        const float *x, int n, int reverse, float *out) {
+    enum { HIDDEN = WIDTH / 2 };
+    float state[HIDDEN] = {0};
+    float a[3 * HIDDEN], b[3 * HIDDEN];
     for (int step = 0; step < n; ++step) {
         int t = reverse ? n - 1 - step : step;
-        const float *row = x + t * input;
-        for (int k = 0; k < 3 * hidden; ++k) {
-            a[k] = bi[k] + dot_product(wi + k * input, row, input);
-            b[k] = bh[k] + dot_product(wh + k * hidden, state, hidden);
-        }
-        for (int k = 0; k < hidden; ++k) {
-            float r = sigmoid(a[k] + b[k]);
-            float z = sigmoid(a[hidden + k] + b[hidden + k]);
-            float candidate = tanhf(a[2 * hidden + k] + r * b[2 * hidden + k]);
-            state[k] = candidate + z * (state[k] - candidate);
-            out[t * stride + k] = state[k];
-        }
+        const float *row = x + t * WIDTH;
+        sg_linear(row, WIDTH, a, 3 * HIDDEN, bi, wi);
+        for (int k = 0; k < 3 * HIDDEN; ++k)
+            b[k] = recurrent_dot(wh + k * HIDDEN, state);
+        sg_gru_step(a, b, bh, HIDDEN, state, out + t * WIDTH);
     }
 }
 
@@ -51,15 +101,27 @@ static void label_conv(const float *weights, const int *phones, const int *tones
     const float *w = SG(weights, 0, 0, 0);
     const float *bias = SG(weights, 0, 0, 1);
     for (int t = 0; t < n; ++t) {
+        /* Sort the ten or fewer nonzero inputs by flattened OIK offset. */
+        int indices[10], size = 0;
+        for (int k = 0; k < 5; ++k) {
+            int pos = t + k - 2;
+            if (pos < 0 || pos >= n) continue;
+            indices[size++] = phones[pos]*5 + k;
+            indices[size++] = (226 + tones[pos])*5 + k;
+        }
+        for (int j = 1; j < size; ++j) {
+            int index = indices[j], p = j;
+            while (p && indices[p-1] > index) {
+                indices[p] = indices[p-1];
+                --p;
+            }
+            indices[p] = index;
+        }
         for (int i = 0; i < WIDTH; ++i) {
             const float *filter = w + i * 235 * 5;
-            float y = bias[i];
-            for (int k = 0; k < 5; ++k) {
-                int pos = t + k - 2;
-                if (pos < 0 || pos >= n) continue;
-                y += filter[phones[pos] * 5 + k] + filter[(226 + tones[pos]) * 5 + k];
-            }
-            out[t * WIDTH + i] = y;
+            float y = 0;
+            for (int j = 0; j < size; ++j) y += filter[indices[j]];
+            out[t * WIDTH + i] = y + bias[i];
         }
     }
 }
@@ -73,36 +135,38 @@ static void conv(const float *w, const float *bias, const float *x,
             for (int c = 0; c < WIDTH; ++c)
                 window[c * kernel + k] = pos >= 0 && pos < n ? x[pos * WIDTH + c] : 0;
         }
-        for (int i = 0; i < WIDTH; ++i)
-            out[t * WIDTH + i] = bias[i] + dot_product(w + i * WIDTH * kernel, window,
-                                                      WIDTH * kernel);
+        sg_linear(window, WIDTH * kernel, out + t * WIDTH, WIDTH, bias, w);
     }
 }
 
 static void batch_relu(const float *mean, const float *var, const float *gain,
                        const float *bias, float *x, int n) {
-    float factor[WIDTH];
-    for (int c = 0; c < WIDTH; ++c) factor[c] = gain[c] / sqrtf(var[c] + 1e-5f);
+    float factor[WIDTH], offset[WIDTH];
+    for (int c = 0; c < WIDTH; ++c) {
+        factor[c] = gain[c] / sqrtf(var[c] + 1e-5f);
+        offset[c] = bias[c] - mean[c] * factor[c];
+    }
     for (int t = 0; t < n; ++t, x += WIDTH) {
         for (int c = 0; c < WIDTH; ++c) {
-            float y = (x[c] - mean[c]) * factor[c] + bias[c];
+            float y = x[c] * factor[c] + offset[c];
             x[c] = y < 0 ? 0 : y;
         }
     }
 }
 
 static void layer_relu(const float *gain, const float *bias, float *x, int n) {
+    /* LayerNorm at 0x258a5c only rounds back to float after the affine step. */
     for (int t = 0; t < n; ++t, x += WIDTH) {
-        float mean = 0, variance = 0;
+        double mean = 0, variance = 0;
         for (int c = 0; c < WIDTH; ++c) mean += x[c];
         mean /= WIDTH;
         for (int c = 0; c < WIDTH; ++c) {
-            x[c] -= mean;
-            variance += x[c] * x[c];
+            double centered = x[c] - mean;
+            variance += centered * centered;
         }
-        float scale = 1.f / sqrtf(variance / WIDTH + 1e-5f);
+        double deviation = sqrt(variance / WIDTH + 1e-5f);
         for (int c = 0; c < WIDTH; ++c) {
-            float y = x[c] * scale * gain[c] + bias[c];
+            float y = (float)((x[c] - mean) * gain[c] / deviation + bias[c]);
             x[c] = y < 0 ? 0 : y;
         }
     }
@@ -128,12 +192,10 @@ int sg_encode(const float *weights, const int *phones, const int *tones, const i
     conv(SG(weights, 0, 6, 0), SG(weights, 0, 6, 1), b, n, 5, a);
     batch_relu(SG(weights, 0, 7, 0), SG(weights, 0, 7, 1),
                SG(weights, 0, 7, 2), SG(weights, 0, 7, 3), a, n);
-    sg_gru(SG(weights, 0, 9, 0), SG(weights, 0, 9, 1),
-           SG(weights, 0, 9, 2), SG(weights, 0, 9, 3),
-           a, n, WIDTH, WIDTH / 2, 0, encoded, WIDTH);
-    sg_gru(SG(weights, 0, 9, 4), SG(weights, 0, 9, 5),
-           SG(weights, 0, 9, 6), SG(weights, 0, 9, 7),
-           a, n, WIDTH, WIDTH / 2, 1, encoded + WIDTH / 2, WIDTH);
+    encoder_gru(SG(weights, 0, 9, 0), SG(weights, 0, 9, 1),
+                SG(weights, 0, 9, 2), SG(weights, 0, 9, 3), a, n, 0, encoded);
+    encoder_gru(SG(weights, 0, 9, 4), SG(weights, 0, 9, 5),
+                SG(weights, 0, 9, 6), SG(weights, 0, 9, 7), a, n, 1, encoded + WIDTH / 2);
 
     const float *embeddings = SG(weights, 0, 11, 0);
     const float *projection = SG(weights, 0, 12, 0);
@@ -143,8 +205,7 @@ int sg_encode(const float *weights, const int *phones, const int *tones, const i
     for (int t = 0; t < n; ++t) {
         int id = languages[t];
         if (!ready[id]) {
-            for (int c = 0; c < WIDTH; ++c)
-                projected[id][c] = dot_product(embeddings + id * 64, projection + c * 64, 64);
+            sg_linear(embeddings + id * 64, 64, projected[id], WIDTH, NULL, projection);
             ready[id] = 1;
         }
         for (int c = 0; c < WIDTH; ++c) {
@@ -160,7 +221,8 @@ int sg_encode(const float *weights, const int *phones, const int *tones, const i
     const float *out_bias = SG(weights, 1, 7, 0);
     const float *out_weight = SG(weights, 1, 7, 1);
     for (int t = 0; t < n; ++t) {
-        float y = out_bias[0] + dot_product(out_weight, a + t * WIDTH, WIDTH);
+        float y;
+        sg_linear(a + t * WIDTH, WIDTH, &y, 1, out_bias, out_weight);
         log_duration[t] = y < 0 ? 0 : y;
     }
     free(a);

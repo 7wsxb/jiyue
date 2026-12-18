@@ -354,6 +354,37 @@ final class ReadAloudPanel extends FrameLayout {
         dialog.dockAtBottom();
         LinearLayout row = Ui.row(dialog.getContext());
         float selected = ReadAloudPreferences.speed(getContext());
+        LinearLayout options = Ui.column(dialog.getContext());
+        dialog.setTitle("语速 " + speedLabel(selected));
+        LinearLayout fine = Ui.row(dialog.getContext());
+        fine.setGravity(Gravity.CENTER_VERTICAL);
+        Ui.pad(fine, 8, 0);
+        fine.addView(Ui.text(dialog.getContext(), "0.5×", 13, appearance.panelText()));
+        SeekBar scale = new SeekBar(dialog.getContext());
+        scale.setContentDescription("调节朗读速度");
+        scale.setMax(ReadAloudPreferences.SPEED_STEPS);
+        scale.setProgress(ReadAloudPreferences.speedStep(selected));
+        scale.setSplitTrack(false);
+        scale.setProgressTintList(ColorStateList.valueOf(Ui.accent(appearance)));
+        scale.setThumbTintList(ColorStateList.valueOf(Ui.accent(appearance)));
+        scale.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean tracking;
+
+            @Override public void onStartTrackingTouch(SeekBar bar) { tracking = true; }
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                float rate = ReadAloudPreferences.speedAt(value);
+                dialog.setTitle("语速 " + speedLabel(rate));
+                if (fromUser && !tracking) actions.speed(rate); // Keyboard or accessibility.
+            }
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                tracking = false;
+                dialog.dismiss();
+                actions.speed(ReadAloudPreferences.speedAt(bar.getProgress()));
+            }
+        });
+        fine.addView(scale, weight(48));
+        fine.addView(Ui.text(dialog.getContext(), "3.0×", 13, appearance.panelText()));
+        options.addView(fine, Ui.MATCH, Ui.WRAP);
         for (float rate : ReadAloudPreferences.SPEEDS) {
             TextView option = Ui.text(dialog.getContext(), speedLabel(rate), 14, appearance.panelText());
             option.setGravity(Gravity.CENTER);
@@ -369,7 +400,8 @@ final class ReadAloudPanel extends FrameLayout {
             });
             row.addView(option, weight(48));
         }
-        dialog.content(row);
+        options.addView(row, Ui.MATCH, Ui.WRAP);
+        dialog.content(options);
         dialog.action(Dialog.BUTTON_NEGATIVE, "取消", null);
         show(dialog);
     }

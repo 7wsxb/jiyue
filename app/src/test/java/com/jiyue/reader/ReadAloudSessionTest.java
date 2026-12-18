@@ -24,9 +24,14 @@ public class ReadAloudSessionTest {
         final List<String> ids = new ArrayList<>();
         final List<Float> speeds = new ArrayList<>();
         int stops;
+        int played;
         boolean accept = true;
 
         @Override public void setSpeed(float speed) { speeds.add(speed); }
+        @Override public int restartOffset(String id) {
+            assertEquals(lastId(), id);
+            return played;
+        }
         @Override public boolean speak(String text, String utteranceId) {
             texts.add(text);
             ids.add(utteranceId);
@@ -146,7 +151,7 @@ public class ReadAloudSessionTest {
         assertEquals(2, recorder.lastBookmark().offset);
         assertEquals("乙。", recorder.last().sentence);
         session.resume();
-        assertEquals("乙。\n丙。", speech.texts.get(1));
+        assertEquals("乙。" + SpeechSegmenter.JOIN + "丙。", speech.texts.get(1));
         String resumed = speech.lastId();
         session.seekTo(0, recorder.last().neighborOffset(1));
         session.onSentenceDone(resumed);
@@ -195,32 +200,36 @@ public class ReadAloudSessionTest {
         FakeSpeech speech = new FakeSpeech();
         FakeSource source = new FakeSource();
         Recorder recorder = new Recorder();
-        String text = new String(new char[160]).replace('\0', '山');
+        ReadingVoice local = ReadingVoice.local(8);
+        int boundary = local.segmentLength();
+        int next = boundary + ReadingVoice.SYSTEM.segmentLength();
+        String text = new String(new char[next + 40]).replace('\0', '山');
         source.chapters.put(0, text);
-        ReadAloudSession session = new ReadAloudSession(speech, source, recorder, ReadingVoice.local(8), 1f);
+        ReadAloudSession session = new ReadAloudSession(speech, source, recorder, local, 1f);
         session.start("book", "书", Arrays.asList("一"), 0, 0);
-        session.onSentenceDone(speech.lastId());
-        assertEquals(42, recorder.last().offset);
-        session.pause();
-        session.setPausedVoice(ReadingVoice.local(0));
-        assertEquals(42, recorder.last().offset);
-        assertEquals(114, recorder.last().neighborOffset(1));
-        session.seekTo(0, recorder.last().neighborOffset(-1));
-        assertEquals(0, recorder.last().offset);
-        assertEquals(42, recorder.last().neighborOffset(1));
-        session.resume();
-        assertEquals(text.substring(0, 42), speech.texts.get(2));
-        session.onSentenceDone(speech.lastId());
-        assertEquals(42, recorder.lastBookmark().offset);
-        session.seekTo(0, recorder.last().neighborOffset(1));
-        assertEquals(114, recorder.last().offset);
-        session.seekTo(0, recorder.last().neighborOffset(-1));
-        assertEquals(42, recorder.last().offset);
+        session.onSentenceStart(speech.lastId());
+        session.onSentenceRange(speech.lastId(), boundary + 1);
+        assertEquals(boundary, recorder.last().offset);
         session.pause();
         session.setPausedVoice(ReadingVoice.SYSTEM);
+        assertEquals(boundary, recorder.last().offset);
+        assertEquals(next, recorder.last().neighborOffset(1));
+        session.seekTo(0, recorder.last().neighborOffset(-1));
+        assertEquals(0, recorder.last().offset);
+        assertEquals(boundary, recorder.last().neighborOffset(1));
         session.resume();
-        assertEquals(42, recorder.lastBookmark().offset);
-        assertEquals(text.substring(42), recorder.last().sentence);
+        assertEquals(text.substring(0, boundary), speech.texts.get(1));
+        session.onSentenceDone(speech.lastId());
+        assertEquals(boundary, recorder.lastBookmark().offset);
+        session.seekTo(0, recorder.last().neighborOffset(1));
+        assertEquals(next, recorder.last().offset);
+        session.seekTo(0, recorder.last().neighborOffset(-1));
+        assertEquals(boundary, recorder.last().offset);
+        session.pause();
+        session.setPausedVoice(local);
+        session.resume();
+        assertEquals(boundary, recorder.lastBookmark().offset);
+        assertEquals(text.substring(boundary, 2 * boundary), recorder.last().sentence);
     }
 
     @Test public void oldBookmarksAreExactAndPageOffsetsStillSelectTheContainingSentence() {
@@ -419,6 +428,44 @@ public class ReadAloudSessionTest {
         assertEquals(ReadAloudState.Phase.PAUSED, recorder.last().phase);
         session.resume();
         assertEquals(Float.valueOf(1.25f), speech.speeds.get(4));
+    }
+
+    @Test public void tencentSpeedChangesOnlyTrimPlaybackAndKeepSentenceCoordinates() {
+        FakeSpeech speech = new FakeSpeech();
+        FakeSource source = new FakeSource();
+        Recorder recorder = new Recorder();
+        String chapter = "风。清晨山间的雾散了。下一句。";
+        source.chapters.put(0, chapter);
+        ReadAloudSession session = new ReadAloudSession(speech, source, recorder, ReadingVoice.local(8), 1);
+        session.start("book", "书", Arrays.asList("第一节"), 0, 0);
+        session.onSentenceStart(speech.lastId());
+        session.onSentenceRange(speech.lastId(), 3);
+        int bookmarks = recorder.bookmarks.size();
+        String old = speech.lastId();
+        speech.played = 5;
+        session.setSpeed(1.5f);
+        String tail = SpeechSegmenter.JOIN + "下一句。";
+        assertEquals("山间的雾散了。" + tail, speech.texts.get(1));
+        session.onSentenceDone(old);
+        session.onSentenceRange(old, 13);
+        speech.played = 0;
+        session.setSpeed(2f); // A second change before the first frame must not rewind.
+        assertEquals(speech.texts.get(1), speech.texts.get(2));
+        session.onSentenceStart(speech.lastId());
+        speech.played = 3;
+        session.setSpeed(1f);
+        assertEquals("雾散了。" + tail, speech.texts.get(3));
+        assertEquals("清晨山间的雾散了。", recorder.last().sentence);
+        assertEquals(2, recorder.last().offset);
+        assertEquals(bookmarks, recorder.bookmarks.size());
+        session.onSentenceRange(speech.lastId(), 5);
+        assertEquals("下一句。", recorder.last().sentence);
+        assertEquals(chapter.indexOf("下一句"), recorder.lastBookmark().offset);
+        session.pause();
+        session.setSpeed(.75f);
+        assertEquals(4, speech.texts.size());
+        session.resume();
+        assertEquals("下一句。", speech.texts.get(4));
     }
 
     @Test public void speedChangeDuringLoadingDoesNotReloadTheChapter() {

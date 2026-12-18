@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 /** Global read-aloud choices, kept independently of per-book bookmarks. */
 final class ReadAloudPreferences {
     static final float[] SPEEDS = {0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
+    static final int SPEED_STEPS = 25;
     static final float DEFAULT_SPEED = 1.0f;
     private static final String FILE = "read-aloud";
     private static final String VOICE_SLOT = "jiyue.sid";
@@ -36,17 +37,19 @@ final class ReadAloudPreferences {
                 .getFloat("speed", DEFAULT_SPEED));
     }
 
+    static float speedAt(int progress) {
+        return (5 + Math.max(0, Math.min(SPEED_STEPS, progress))) / 10f;
+    }
+
+    static int speedStep(float value) {
+        return Math.round(Math.max(.5f, Math.min(3f, value)) * 10f) - 5;
+    }
+
     static float normalize(float value) {
-        float best = DEFAULT_SPEED;
-        float distance = Float.MAX_VALUE;
-        for (float option : SPEEDS) {
-            float current = Math.abs(option - value);
-            if (current < distance) {
-                distance = current;
-                best = option;
-            }
-        }
-        return best;
+        if (!Float.isFinite(value)) return DEFAULT_SPEED;
+        // Preserve saved quarter-step shortcuts that aren't on the 0.1x scale.
+        if (value == .75f || value == 1.25f) return value;
+        return speedAt(speedStep(value));
     }
 
     static void saveSpeed(Context context, float value) {

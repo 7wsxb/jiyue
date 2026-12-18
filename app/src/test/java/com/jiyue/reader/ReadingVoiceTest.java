@@ -73,8 +73,11 @@ public class ReadingVoiceTest {
             ReadingVoice voice = ReadingVoice.local(sid);
             assertEquals(labels[sid], voice.label());
             assertTrue(voice.builtIn());
-            assertEquals(sid < 3 ? 72 : sid < 8 ? 60 : 42, voice.segmentLength());
-            assertEquals(sid < 3 ? 72 : sid < 8 ? 20 : 42, voice.batchTarget());
+            assertEquals(102, voice.segmentLength());
+            assertEquals(sid >= 3 && sid < 8 ? 20 : 300, voice.batchTarget());
+            assertEquals(sid >= 8, JiyueVoiceData.resynthesizeOnSpeedChange(sid));
+            assertEquals(sid < 3 ? 1.24f : 1.25f, JiyueVoiceData.modelSpeed(sid, 1.25f), 0f);
+            assertEquals(0.75f, JiyueVoiceData.modelSpeed(sid, 0.75f), 0f);
             assertEquals(sid, JiyueVoiceData.slot(JiyueVoiceData.position(sid)));
         }
         assertFalse(ReadingVoice.SYSTEM.builtIn());

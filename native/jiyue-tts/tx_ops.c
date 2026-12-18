@@ -1,6 +1,7 @@
 /* VoiceAI custom layers and the bridge from encdp to flowdec.
  * See voiceai_graph.py for the corresponding NumPy reference. */
 #include "tx_ops.h"
+#include "tx_model.h"
 #include <stddef.h>
 #include <stdint.h>
 #if __STDC_HOSTED__
@@ -13,8 +14,6 @@ void free(void *);
 void *memcpy(void *, const void *, size_t);
 void *memset(void *, int, size_t);
 double exp(double);
-double sqrt(double);
-double log1p(double);
 double ceil(double);
 float cosf(float);
 float sinf(float);
@@ -41,7 +40,7 @@ int tx_flip(const float *x, float *out, const int *shape, int rank,
         if (shape[i] <= 0 || total > TX_MAX_ELEMS / (size_t)shape[i]) return 0;
         total *= shape[i];
     }
-    /* Both 16 kHz graphs reverse axis 0. Copy contiguous runs at once. */
+    /* Both graph variants reverse axis 0. Copy contiguous runs at once. */
     size_t run = 1;
     while (rank && !(reverse & (1u << (rank - 1)))) run *= shape[--rank];
     for (size_t i = 0; i < total / run; ++i) {
@@ -86,52 +85,60 @@ int tx_relative_embeddings(const float *x, float *out, int batch, int n, int inv
     return 1;
 }
 
-static void knots(const float *logits, double *out) {
-    double peak = logits[0], scores[10], sum = 0, cumulative = 0;
-    for (int j = 1; j < 10; ++j) if (logits[j] > peak) peak = logits[j];
-    /* The spline projection uses 192 channels, including for 96-channel speech. */
+/* libliteavsdk_voiceai.so arm64 25be9fd3, 0x6737e4..0x673c0c. The
+ * duration spline uses separate, rounded float operations throughout.
+ * In particular, scaling precedes max subtraction, and the sums are serial. */
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+static void knots(const float *logits, float *out) {
+    float scores[10], sum = 0, cumulative = 0;
+    /* 1/sqrt(192), also used by the 96-channel speech model. */
+    for (int j = 0; j < 10; ++j) scores[j] = logits[j] * 0.07216878235340118f;
+    float peak = scores[0];
+    for (int j = 1; j < 10; ++j) if (scores[j] > peak) peak = scores[j];
     for (int j = 0; j < 10; ++j) {
-        scores[j] = exp((logits[j] - peak) / sqrt(192.0));
+        scores[j] = expf(scores[j] - peak);
         sum += scores[j];
     }
     out[0] = -5;
     for (int j = 0; j < 9; ++j) {
-        cumulative += .001 + .99 * scores[j] / sum;
-        out[j + 1] = 10 * cumulative - 5;
+        cumulative += (scores[j] / sum) * .99f + .001f;
+        out[j + 1] = cumulative * 10.f - 5.f;
     }
     out[10] = 5;
 }
 
-static double slope(const float *params, int k) {
-    if (k == 0 || k == 10) return 1;
-    double v = params[19 + k];
-    return .001 + (v > 0 ? v + log1p(exp(-v)) : log1p(exp(v)));
+static float slope(const float *params, int k) {
+    float v = k == 0 || k == 10 ? .5397424697875977f : params[19 + k];
+    float softplus = v > 0 ? v + logf(1.f + expf(-v)) : logf(1.f + expf(v));
+    return softplus + .001f;
 }
 
 int tx_inverse_spline(const float *params, const float *values, float *out, int n) {
     if (!params || !values || !out || n <= 0 || (size_t)n > TX_MAX_ELEMS / 29) return 0;
     for (int i = 0; i < n; ++i, params += 29) {
-        double y = values[i];
+        float y = values[i];
         if (!__builtin_isfinite(y)) return 0;
         for (int j = 0; j < 29; ++j) if (!__builtin_isfinite(params[j])) return 0;
-        if (y <= -5 || y >= 5) {
-            out[i] = (float)y;
+        if (y < -5 || y > 5) {
+            out[i] = y;
             continue;
         }
-        double xk[11], yk[11];
+        float xk[11], yk[11];
         knots(params, xk);
         knots(params + 10, yk);
         int k = 0;
         while (k < 9 && y >= yk[k + 1]) ++k;
-        double width = xk[k + 1] - xk[k], height = yk[k + 1] - yk[k];
-        double delta = height / width, dy = y - yk[k];
-        double d0 = slope(params, k), d1 = slope(params, k + 1);
-        double b = height * d0 - dy * (d0 + d1 - 2 * delta);
-        double a = height * delta - b, c = -delta * dy;
-        double disc = b * b - 4 * a * c, root = sqrt(disc > 0 ? disc : 0);
-        /* Choose the equivalent quadratic root without subtractive cancellation. */
-        double t = b < 0 ? (root - b) / (2 * a) : 2 * c / (-b - root);
-        out[i] = (float)(xk[k] + width * t);
+        float width = xk[k + 1] - xk[k], height = yk[k + 1] - yk[k];
+        float delta = height / width, dy = y - yk[k];
+        float d0 = slope(params, k), d1 = slope(params, k + 1);
+        float term = dy * ((d0 + d1) - (delta + delta));
+        float a = height * (delta - d0) + term;
+        float b = height * d0 - term, c = dy * -delta;
+        float disc = b * b + c * (-4.f * a);
+        float t = (c + c) / (-b - sqrtf(disc > 0 ? disc : 0.f));
+        out[i] = xk[k] + width * t;
         if (!__builtin_isfinite(out[i])) return 0;
     }
     return 1;
@@ -171,36 +178,61 @@ int tx_encoder_noise(float *out, int n, float noise_w) {
 
 int tx_path_attention(const float *mean, const float *log_scale, const float *log_duration,
                       int n, float speed, float length_scale, float noise_scale,
-                      int max_frames, float **latent, int *durations) {
+                      int max_frames, float **latent, int *durations, int channels) {
     if (!latent) return 0;
     *latent = NULL;
-    if (!mean || !log_scale || !log_duration || n <= 0 || n > max_frames ||
-        (size_t)n > TX_MAX_ELEMS / TX_HIDDEN_CHANNELS ||
-        !__builtin_isfinite(speed) || speed <= 0 ||
-        !__builtin_isfinite(length_scale) || length_scale <= 0 ||
-        !__builtin_isfinite(noise_scale) || noise_scale < 0) return 0;
-    float effective_speed = speed * (1.0f / length_scale);
-    if (!__builtin_isfinite(effective_speed) || effective_speed <= 0) return 0;
+    if (n <= 0 || n > max_frames || (channels != TX_CHANNELS_16K && channels != TX_CHANNELS_22K)
+            || (size_t)n > TX_MAX_ELEMS / channels) return 0;
     int *d = durations ? durations : malloc((size_t)n * sizeof(int));
     if (!d) return 0;
+    int frames = tx_frame_counts(log_duration, n, speed, length_scale, max_frames, d)
+            ? tx_path_frames(mean, log_scale, d, n, noise_scale, max_frames, latent, channels) : 0;
+    if (!durations) free(d);
+    return frames;
+}
+
+int tx_frame_counts(const float *log_duration, int n, float speed, float length_scale,
+                    int max_frames, int *d) {
+    if (!log_duration || !d || n <= 0 || n > max_frames ||
+        !__builtin_isfinite(speed) || speed <= 0 ||
+        !__builtin_isfinite(length_scale) || length_scale <= 0) return 0;
+    float effective_speed = speed * (1.0f / length_scale);
+    if (!__builtin_isfinite(effective_speed) || effective_speed <= 0) return 0;
+    /* 0x67138c..0x671414 multiplies by a double reciprocal before rounding. */
+    double factor = 1.0 / effective_speed;
     int frames = 0;
-    float *out = NULL;
     for (int i = 0; i < n; ++i) {
-        if (!__builtin_isfinite(log_duration[i])) goto fail;
-        double count = ceil(exp((double)log_duration[i]) / effective_speed);
+        if (!__builtin_isfinite(log_duration[i])) return 0;
+        double count = ceil(exp((double)log_duration[i]) * factor);
         if (count < 1) count = 1;
-        if (!(count <= max_frames - frames)) goto fail;
+        if (!(count <= max_frames - frames)) return 0;
         d[i] = (int)count;
         frames += d[i];
     }
-    if ((size_t)frames > TX_MAX_ELEMS / TX_HIDDEN_CHANNELS) goto fail;
-    out = malloc((size_t)frames * TX_HIDDEN_CHANNELS * sizeof(float));
-    if (!out) goto fail;
+    return frames;
+}
+
+int tx_path_frames(const float *mean, const float *log_scale, const int *d,
+                   int n, float noise_scale, int max_frames, float **latent, int channels) {
+    if (!latent) return 0;
+    *latent = NULL;
+    if (!mean || !log_scale || !d || n <= 0 || n > max_frames ||
+        (channels != TX_CHANNELS_16K && channels != TX_CHANNELS_22K) ||
+        (size_t)n > TX_MAX_ELEMS / channels ||
+        !__builtin_isfinite(noise_scale) || noise_scale < 0) return 0;
+    int frames = 0;
+    for (int i = 0; i < n; ++i) {
+        if (d[i] < 1 || d[i] > max_frames - frames) return 0;
+        frames += d[i];
+    }
+    if ((size_t)frames > TX_MAX_ELEMS / channels) return 0;
+    float *out = malloc((size_t)frames * channels * sizeof(float));
+    if (!out) return 0;
     uint64_t state = 1234;
     int frame = 0;
     for (int i = 0; i < n; ++i) {
-        float sigma[TX_HIDDEN_CHANNELS];
-        for (int c = 0; c < TX_HIDDEN_CHANNELS; ++c) {
+        float sigma[TX_CHANNELS_22K];
+        for (int c = 0; c < channels; ++c) {
             int idx = c * n + i;
             float scale = log_scale[idx];
             if (!__builtin_isfinite(mean[idx]) || !__builtin_isfinite(scale)) goto fail;
@@ -208,7 +240,7 @@ int tx_path_attention(const float *mean, const float *log_scale, const float *lo
         }
         /* Sample frame-major, store channel-major for the decoder graph. */
         for (int j = 0; j < d[i]; ++j, ++frame) {
-            for (int c = 0; c < TX_HIDDEN_CHANNELS; ++c) {
+            for (int c = 0; c < channels; ++c) {
                 float value = mean[c * n + i];
                 if (noise_scale) value += noise_scale * (normal(&state, NULL) * sigma[c]);
                 if (!__builtin_isfinite(value)) goto fail;
@@ -216,12 +248,10 @@ int tx_path_attention(const float *mean, const float *log_scale, const float *lo
             }
         }
     }
-    if (!durations) free(d);
     *latent = out;
     return frames;
 
 fail:
-    if (!durations) free(d);
     free(out);
     return 0;
 }

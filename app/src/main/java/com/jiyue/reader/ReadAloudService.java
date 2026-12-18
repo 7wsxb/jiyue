@@ -10,6 +10,7 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.media.audiofx.LoudnessEnhancer;
 import android.media.session.MediaSession;
 import android.os.Binder;
 import android.os.Handler;
@@ -84,6 +85,8 @@ public final class ReadAloudService extends Service {
     private ReadingVoice selectedVoice;
     private JiyueSpeech localSpeech;
     private MediaPlayer preview;
+    private int previewGeneration;
+    private LoudnessEnhancer previewEffect;
     private Runnable previewFinished;
     private TextToSpeech tts;
     private boolean ttsReady, ttsChecked;
@@ -362,13 +365,28 @@ public final class ReadAloudService extends Service {
         }
         registerNoisy();
         previewFinished = finished;
-        try (AssetFileDescriptor clip = getAssets().openFd("voice-previews/" + voice.sid + ".wav")) {
+        if (JiyueVoiceData.tencent(voice.sid)) {
+            int token = ++previewGeneration;
+            worker.execute(() -> {
+                int rate = TencentVoiceQuality.sampleRate();
+                main.post(() -> {
+                    if (!destroyed && token == previewGeneration) startPreview(voice, rate);
+                });
+            });
+        } else {
+            startPreview(voice, 16000);
+        }
+    }
+
+    private void startPreview(ReadingVoice voice, int rate) {
+        try (AssetFileDescriptor clip = getAssets().openFd(JiyueVoiceData.preview(voice.sid, rate))) {
             MediaPlayer player = new MediaPlayer();
             preview = player;
             player.setAudioAttributes(audioAttributes);
             player.setDataSource(clip.getFileDescriptor(), clip.getStartOffset(), clip.getLength());
             player.setOnPreparedListener(mp -> {
                 if (mp != preview) return;
+                previewEffect = VoiceLoudness.attach(mp::getAudioSessionId, voice.sid);
                 try { mp.start(); } catch (RuntimeException e) { previewFailed(); }
             });
             player.setOnCompletionListener(mp -> {
@@ -392,9 +410,12 @@ public final class ReadAloudService extends Service {
     void stopPreview() {
         if (previewFinished == null) return;
         Runnable finished = previewFinished;
+        ++previewGeneration;
         previewFinished = null;
         MediaPlayer player = preview;
         preview = null;
+        VoiceLoudness.release(previewEffect);
+        previewEffect = null;
         if (player != null) player.release();
         abandonFocus();
         unregisterNoisy();
@@ -767,6 +788,11 @@ public final class ReadAloudService extends Service {
             return true;
         }
 
+        @Override public int restartOffset(String utteranceId) {
+            return localSpeech != null && utteranceId.equals(activeUtteranceId)
+                    ? localSpeech.restartOffset() : 0;
+        }
+
         @Override public boolean speak(String text, String utteranceId) {
             if (destroyed || !ttsReady || (!selectedVoice.builtIn() && tts == null)) return false;
             clearTimeout();
@@ -785,7 +811,11 @@ public final class ReadAloudService extends Service {
                             }
                         },
                         begin -> {
-                            if (session != null) session.onSentenceRange(utteranceId, begin);
+                            if (session == null || !utteranceId.equals(activeUtteranceId)) return;
+                            // A long slow batch can outlive the timeout. Renew it only on
+                            // progress reported by the playback head, never by synthesis.
+                            if (begin > 0) armPlaybackTimeout(utteranceId);
+                            session.onSentenceRange(utteranceId, begin);
                         });
                 armTimeout(utteranceId, 90000L);
                 return true;

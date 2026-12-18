@@ -15,21 +15,17 @@ final class ReadingVoice {
     String label() { return builtIn() ? JiyueVoiceData.label(sid) : "系统语音"; }
     boolean builtIn() { return sid >= 0; }
 
-    // The front ends expand one character into different numbers of phones/tokens.
-    // Keep these windows in sync with the working limits in jiyue_tts.c.
+    // Regular offline mode consumes the character at index > 100. Native
+    // front ends enforce their own phone budgets after number expansion.
     int segmentLength() {
-        if (!builtIn()) return SpeechSegmenter.DEFAULT_MAX_LENGTH;
-        int id = JiyueVoiceData.id(sid);
-        if (id >= 100000) return 42; // Tencent
-        if (id >= 50000) return 72;  // X40
-        return 60;                   // Sogou
+        return builtIn() ? 102 : SpeechSegmenter.DEFAULT_MAX_LENGTH;
     }
 
     // Stop adding whole sentences after this many characters. System TTS owns
     // its own range callbacks and continues to receive one sentence at a time.
     int batchTarget() {
         if (!builtIn()) return 0;
-        return JiyueVoiceData.id(sid) < 50000 ? 20 : segmentLength();
+        return JiyueVoiceData.id(sid) < 50000 ? 20 : 300;
     }
 
     @Override public boolean equals(Object other) {

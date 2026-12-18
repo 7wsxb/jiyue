@@ -109,14 +109,64 @@ public class SpeechSegmenterTest {
         String text = two + two + "天亮了。";
         ReadingVoice sogou = ReadingVoice.local(3);
         SpeechSegmenter.Batch batch = new SpeechSegmenter.Batch(text, first(text, sogou), sogou);
-        assertEquals(two + "\n" + two, batch.text);
+        assertEquals(two + SpeechSegmenter.JOIN + two, batch.text);
         assertEquals("天亮了。", batch.next.text);
         assertEquals(two, new SpeechSegmenter.Batch(text, first(text, ReadingVoice.SYSTEM),
                 ReadingVoice.SYSTEM).text);
     }
 
     private static SpeechSegmenter.Segment first(String text, ReadingVoice voice) {
-        return SpeechSegmenter.firstAtOrAfter(text, 0, voice.segmentLength());
+        return SpeechSegmenter.firstAtOrAfter(text, 0, 0, voice);
+    }
+
+    @Test public void offlineBatchesCountWholeSentencesAndKeepOneUnitPerMarker() {
+        String phrase = "山风吹过寂静的树林。";
+        String hundred = String.join("", Collections.nCopies(10, phrase));
+        for (int sid = 0; sid < ReadingVoice.COUNT; sid++) {
+            ReadingVoice voice = ReadingVoice.local(sid);
+            boolean sogou = sid >= 3 && sid < 8;
+            String chapter = hundred + hundred + hundred + phrase;
+            SpeechSegmenter.Batch batch = new SpeechSegmenter.Batch(chapter, first(chapter, voice), voice);
+            int count = sogou ? 2 : 30;
+            assertEquals(count, batch.sentences.size());
+            assertEquals(count * 10, batch.next.start);
+            assertEquals(String.join(String.valueOf(SpeechSegmenter.JOIN),
+                    Collections.nCopies(count, phrase)), batch.text);
+            batch = new SpeechSegmenter.Batch(hundred, first(hundred, voice), voice);
+            assertEquals(sogou ? 2 : 10, batch.sentences.size());
+        }
+    }
+
+    @Test public void offlineBoundariesProtectTimeMoneyAndOriginalOffsets() {
+        ReadingVoice voice = ReadingVoice.local(8);
+        String head = String.join("", Collections.nCopies(16, "山"));
+        for (String punctuation : new String[]{"，", "、", "：", ","}) {
+            String line = head + punctuation + "后半句。";
+            assertEquals(head + punctuation, first(line, voice).text);
+            assertEquals(line.substring(1), first(line.substring(1), voice).text);
+            assertEquals(line, first(line, ReadingVoice.SYSTEM).text);
+        }
+        String text = "　" + head + "08：05付了12,345.67元；”他说。";
+        SpeechSegmenter.Segment first = first(text, voice);
+        assertEquals(head + "08：05付了12,345.67元；”", first.text);
+        assertEquals(text.indexOf("他说"), first.end);
+        assertEquals("他说。", SpeechSegmenter.firstAtOrAfter(text, 0, first.end, voice).text);
+        assertEquals("甲;", first("甲;乙。", voice).text);
+        assertEquals("甲...", first("甲...乙。", voice).text);
+        assertEquals(head + head, first(head + head + " 天亮了。", voice).text);
+        assertEquals(102, first(String.join("", Collections.nCopies(120, "山")), voice).end);
+    }
+
+    @Test public void onlyJoinAcrossNaturalPunctuationWithinAParagraph() {
+        ReadingVoice voice = ReadingVoice.local(0);
+        String text = "甲。”乙？\n丙！　丁。";
+        SpeechSegmenter.Batch batch = new SpeechSegmenter.Batch(text, first(text, voice), voice);
+        assertEquals("甲。”" + SpeechSegmenter.JOIN + "乙？\n丙！\n丁。", batch.text);
+        assertEquals(4, batch.sentences.size());
+        assertEquals(text.indexOf('乙'), batch.sentences.get(1).start);
+        assertEquals(text.indexOf('丙'), batch.sentences.get(2).start);
+        String broken = "甲，\r\n乙。";
+        assertEquals("甲，\n乙。", new SpeechSegmenter.Batch(broken, first(broken, voice), voice).text);
     }
 
     @Test public void quotesAndRepeatedPunctuationStayWithTheSentence() {

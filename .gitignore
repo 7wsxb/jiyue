@@ -5,4 +5,4 @@ local.properties
 *.iml
 .DS_Store
 /.local-tools/rea/
-/other/
+other/
